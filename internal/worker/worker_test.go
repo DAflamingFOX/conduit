@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -77,9 +78,9 @@ func runWorker(t *testing.T, c Config, handle func(http.ResponseWriter, *http.Re
 	return err
 }
 
-func assertClean(t *testing.T, c Config) {
+func assertEmpty(t *testing.T, dirs ...string) {
 	t.Helper()
-	for _, dir := range []string{c.CacheDir, filepath.Join(c.StagingDir, "incoming")} {
+	for _, dir := range dirs {
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 			t.Errorf("unexpected files in %s: %v, %v", dir, entries, err)
 		}
@@ -145,11 +146,11 @@ func TestRunRenewsThroughValidationAndPreservesAcceptedFiles(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(result, "export.txt")); err != nil || string(data) != "sample" {
 		t.Errorf("accepted result: %q, %v", data, err)
 	}
-	assertClean(t, c)
+	assertEmpty(t, c.CacheDir, filepath.Join(c.StagingDir, "incoming"))
 }
 
-func TestAttemptAbandonment(t *testing.T) {
-	for _, reason := range []string{"revoked", "rejected", "shutdown"} {
+func TestCompletedUploadBelongsToServer(t *testing.T) {
+	for _, reason := range []string{"accepted", "revoked", "rejected", "shutdown"} {
 		t.Run(reason, func(t *testing.T) {
 			c, lease := fixture(t)
 			var claimed, validating atomic.Bool
@@ -171,7 +172,11 @@ func TestAttemptAbandonment(t *testing.T) {
 					if validating.Swap(true) {
 						t.Error("retried terminal attempt")
 					}
+					// Leave the old path visible, as it can be in the worker's
+					// NFS cache even after the server moved the directory.
 					switch reason {
+					case "accepted":
+						w.WriteHeader(http.StatusNoContent)
 					case "rejected":
 						w.WriteHeader(http.StatusUnprocessableEntity)
 					case "shutdown":
@@ -187,9 +192,39 @@ func TestAttemptAbandonment(t *testing.T) {
 			if err != nil || !validating.Load() {
 				t.Fatalf("did not stop cleanly after validation: %v", err)
 			}
-			assertClean(t, c)
+			assertEmpty(t, c.CacheDir)
+			data, err := os.ReadFile(filepath.Join(c.StagingDir, "incoming", lease.Token, "export.txt"))
+			if err != nil || string(data) != "sample" {
+				t.Fatalf("worker damaged the handed-off upload: %q, %v", data, err)
+			}
 		})
 	}
+}
+
+func TestPartialUploadIsRemoved(t *testing.T) {
+	c, lease := fixture(t)
+	incoming, err := openIncoming(c.StagingDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer incoming.Close()
+	scratch, err := os.OpenRoot(c.CacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scratch.Close()
+	if err := scratch.WriteFile("first", []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := attempt{worker: &worker{incoming: incoming}, lease: &lease}
+	plan := engine.Plan{
+		{Step: engine.Step{ID: "first", Publish: true}},
+		{Step: engine.Step{ID: "missing", Publish: true}},
+	}
+	if err := a.upload(t.Context(), scratch, plan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing second output: %v", err)
+	}
+	assertEmpty(t, incoming.Name())
 }
 
 func TestUnsafeOrStaleLeaseFailsWithoutPublishing(t *testing.T) {
@@ -228,7 +263,7 @@ func TestUnsafeOrStaleLeaseFailsWithoutPublishing(t *testing.T) {
 			if err != nil || !failed.Load() {
 				t.Fatalf("unsafe lease was not reported: %v", err)
 			}
-			assertClean(t, c)
+			assertEmpty(t, c.CacheDir, filepath.Join(c.StagingDir, "incoming"))
 		})
 	}
 }

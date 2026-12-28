@@ -15,7 +15,6 @@ import (
 type attempt struct {
 	*worker
 	lease  *protocol.Lease
-	staged bool
 	mu     sync.Mutex
 	report protocol.Report
 }
@@ -43,13 +42,6 @@ func (a *attempt) run(ctx context.Context) error {
 	}
 	cancel(nil)
 	renewals.Wait()
-	if a.staged {
-		// The server may have renamed the directory into results. Only ever
-		// remove its old name, not the contents via a retained descriptor.
-		if err := a.incoming.RemoveAll(a.lease.Token); err != nil {
-			log.Printf("cleaning incoming job %d: %s", a.lease.JobID, a.diagnostic(err))
-		}
-	}
 	if cause := context.Cause(active); !errors.Is(cause, context.Canceled) {
 		return cause
 	}

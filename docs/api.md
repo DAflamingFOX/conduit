@@ -33,3 +33,5 @@ Types below use `string` unless stated. JSON arrays are not null. Metadata and c
 ## Outbound worker protocol
 
 All POSTs under `/api/worker/` require `Authorization: Bearer <secret>`. JSON bodies match `internal/protocol`. `register` accepts Registration and returns Session. `claim` accepts Session and returns Lease or 204. `heartbeat`, `complete` and `fail` accept Report and return 204. A lease token identifies an attempt, not a job. Workers publish exactly the planned files into `/staging/incoming/<token>/`, then call complete while continuing to renew the lease. Conflict (409) means ownership was lost; 403 means re-register. Workers never report arbitrary result paths. The server independently validates, then commits a result or rejects it. Reconnecting does not confer ownership of old leases.
+
+Once the upload is complete, only the server may remove it, including after a lost response, cancellation or rejection. Workers clean up partial transfers and their private cache. On NFS, the old incoming path may still resolve to a result that the server has already accepted.

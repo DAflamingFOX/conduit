@@ -155,11 +155,25 @@ func (a *attempt) process(ctx context.Context) error {
 		return err
 	}
 	defer scratch.Close()
-	if err := a.incoming.Mkdir(l.Token, 0755); err != nil {
+	return a.upload(ctx, scratch, plan)
+}
+
+func (a *attempt) upload(ctx context.Context, scratch *os.Root, plan engine.Plan) (err error) {
+	token := a.lease.Token
+	if err := a.incoming.Mkdir(token, 0755); err != nil {
 		return err
 	}
-	a.staged = true
-	dest, err := openDirectory(a.incoming, l.Token)
+	// Only a partial upload is ours to remove. After handoff, NFS can still
+	// resolve the old incoming name to a directory now in the server's results.
+	// The server reclaims abandoned uploads even if the completion reply is lost.
+	defer func() {
+		if err != nil {
+			if cleanupErr := a.incoming.RemoveAll(token); cleanupErr != nil {
+				log.Printf("cleaning partial upload for job %d: %s", a.lease.JobID, a.diagnostic(cleanupErr))
+			}
+		}
+	}()
+	dest, err := openDirectory(a.incoming, token)
 	if err != nil {
 		return err
 	}
