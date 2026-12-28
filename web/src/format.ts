@@ -1,0 +1,27 @@
+import type { Processor, Worker } from './types'
+
+const counts = new Intl.NumberFormat()
+const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+export const count = (value: number) => counts.format(value)
+export const date = (value: number) => value ? dates.format(value) : 'Never'
+export const basename = (path: string) => path.split('/').pop() || path
+export const mediaPath = (path: string) => path === '.' ? '/media' : `/media/${path}`
+export const workerName = (workers: Worker[], id: string) => workers.find(w => w.id === id)?.name || id
+
+export function bytes(value: number) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB']
+  let unit = 0
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000
+    unit++
+  }
+  return `${Number(value.toFixed(1))} ${units[unit]}`
+}
+
+export const processors: Record<Processor, string> = {
+  'file.copy': 'Copy file',
+  'file.gzip': 'Compress with Gzip',
+  'media.transcode': 'Transcode video',
+  'media.thumbnail': 'Create thumbnail',
+}

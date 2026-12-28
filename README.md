@@ -1,0 +1,81 @@
+# Conduit
+
+A local-first job queue for shared files. A Go server indexes libraries, serves a Svelte 5 console and keeps jobs in SQLite. Outbound Go workers run file operations and FFmpeg. **Original media is read-only by default.** There is no external API, telemetry or account requirement. Conduit is a working name; the code is MIT licensed.
+
+## Start with Docker Compose
+
+Use a current Docker Engine and Compose v2.20.2+ with BuildKit. From this directory:
+
+```sh
+mkdir -p data/media
+# Put a test video in data/media, or set MEDIA_PATH to an existing directory.
+docker compose up --build -d --wait
+docker compose logs -f worker
+```
+
+Open **http://127.0.0.1:8080**. The server creates a random worker credential on first boot. The worker reads it from a separate read-only mount and automatically registers. `docker compose down` stops the services without removing the library, database, credentials or staged outputs. The image build needs access to package registries; the running application needs only local storage and a network between server, workers and browser.
+
+1. **Libraries → Add library**: name the library and set its folder to `.` for the media mount or a relative subdirectory such as `films`. Click **Scan**. Expand a file row for metadata. Library roots cannot overlap; directory symlinks are not followed.
+2. **Workflows → New workflow**: name it, change **Processor** to **Transcode video**, and choose the encoder, CRF, preset and container. The editor adds a video rule. Keep **Publish output** checked. Optionally add a thumbnail step with its own ID. Click **Create workflow**.
+3. **Libraries**: select matching files, choose the workflow, and click **Queue files**. **Queue** shows running steps, progress, waiting order and cancellation. **Workers** shows capabilities and lets you pause new assignments. **History** shows every attempt, validation errors and output paths. Failed and cancelled jobs can be retried.
+4. Find accepted files in `data/staging/results/job-<id>-attempt-<id>/`. Nothing is written to media during scanning or job execution. To automate future work, enable **Run automatically on scan** on a workflow and set a scan interval in **Settings**. `0` disables periodic scans.
+
+### Storage and access
+
+Compose reads overrides from the environment or a local `.env`. Paths refer to the Docker host. Keep these directories disjoint and keep SQLite on a local disk. Mount the same content under the same relative paths on every host.
+
+| Compose variable | Default on host | Container access |
+| --- | --- | --- |
+| `MEDIA_PATH` | `./data/media` | `/media`, read-only for workers and by default the server |
+| `STAGING_PATH` | `./data/staging` | Server `/staging` read/write; workers only `/staging/incoming` on that same filesystem |
+| `CONFIG_PATH` | `./data/config` | Server only, `/config/conduit.db` and SQLite WAL |
+| `AUTH_PATH` | `./data/auth` | Server creates `worker-token`; worker reads it under `/run/conduit` |
+| Worker scratch | Private anonymous Docker volume | `/cache`, one per container, not a shared path |
+
+The containers drop Linux capabilities and have read-only root filesystems. With the default `CONDUIT_USER=0:0`, let Docker create the writable bind directories. For an unprivileged host user, **before first start** create `data/{auth,config,staging/incoming,media}` as that user and set `CONDUIT_USER=1000:1000` (substitute the actual UID:GID). Ensure that user can read media and write the other directories. For SELinux-enabled Docker hosts, assign suitable container access labels to the dedicated mounts. Do not relabel a whole home directory. Size the cache for all intermediates in a job and staging for retained results. Remove unneeded anonymous scratch volumes with `docker compose down -v` when stopping this stack.
+
+`BIND_ADDRESS` and `PORT` default to `127.0.0.1` and `8080`. **The administrative API and console do not implement user login.** Keep them on a trusted machine; use an authenticated TLS reverse proxy or VPN for remote access. Forward `/api/events` without buffering. Workers use a separate bearer credential; do not expose it to browsers. To rotate the generated token, stop all workers and the server, replace `AUTH_PATH/worker-token` with a private random value, then start the services again.
+
+### Additional workers
+
+`docker compose up -d --scale worker=2` adds a worker on the same host. Leave `WORKER_ID` unset when scaling so each hostname is distinct. Set a unique stable `WORKER_ID` and optional `WORKER_NAME` per independent deployment if you want identity and pause state to survive a container recreation. Each worker runs one attempt at a time. A worker needs only the shared input path, the shared incoming directory, the credential and outbound HTTP access to the server.
+
+```sh
+docker build -f Dockerfile.worker -t conduit-worker:local .
+docker run --rm --read-only --cap-drop ALL \
+  -e SERVER_URL=https://conduit.internal -e WORKER_ID=render-02 \
+  -e WORKER_TOKEN_FILE=/run/secrets/worker-token \
+  -v /srv/conduit/worker-token:/run/secrets/worker-token:ro \
+  -v /srv/media:/media:ro -v /srv/staging/incoming:/staging/incoming \
+  -v render-02-cache:/cache conduit-worker:local
+```
+
+The server builds separately with `docker build -f Dockerfile.server -t conduit-server:local .`. Both binaries accept `WORKER_TOKEN` or `WORKER_TOKEN_FILE` (environment value takes precedence), `MEDIA_DIR` and `STAGING_DIR`. The server also accepts `CONFIG_DIR`, `LISTEN_ADDR` and `ENABLE_REPLACEMENT`. The worker accepts `SERVER_URL`, `WORKER_ID`, `WORKER_NAME` and `CACHE_DIR`.
+
+## Safety and recovery
+
+- A workflow is an ordered list of typed steps. Choose the source or a prior output for each input. Rules and step conditions are ANDed against namespaced source metadata. A skipped step also skips its dependents. Unpublished intermediates stay in the worker cache. No shell commands are accepted. File copy and Gzip work independently of media; FFprobe and FFmpeg handle self-contained video files. The video processor encodes the first non-cover video stream, retains audio tracks (converting incompatible MP4 audio to AAC), and does **not** preserve subtitles, attachments or additional video streams. Review the staged output before replacing anything.
+- Jobs pin their workflow version and file revision (size plus nanosecond modification time). Automatic scans and duplicate submissions cannot requeue the same combination. Saving a workflow creates a new version. Retry preserves earlier attempts; changed sources require a rescan. Do not modify media in place while processing, or restore an old timestamp after modifying a file.
+- Workers renew a 20-second lease. Cancellation, expiry and re-registration fence old results. Abandoned jobs are reassigned up to **Maximum attempts**; processor or validation failures require manual retry. After shutdown or loss of a worker, allow a lease interval for reassignment. Each worker needs its own local cache directory; on startup it locks that directory and removes abandoned `.conduit-attempt-*` scratch folders. The server reclaims uploads belonging to closed attempts and never sweeps accepted results.
+- Interrupted scans are marked in Libraries. Re-scan to reconcile missing files. Stop the server before copying the entire config directory for backup; keep staging and the database consistent when restoring. Run only one server against a database.
+- Replacement is separate from processing. Only enable it after testing on disposable media: set **both** `ENABLE_REPLACEMENT=true` and `SERVER_MEDIA_MODE=rw` in `.env`, then `docker compose up -d`. The worker mount remains read-only. **History → Replace original** is offered only for eligible same-extension video outputs and requires confirmation. The server independently validates a temporary copy beside the source, requires unchanged input and no active jobs for that file, hard-links `.conduit-backup-<artifact-id>` in the same directory, then atomically renames the new file. The filesystem must support hard links and atomic rename. The original backup stays until the operator removes it. To restore, stop processing, move the backup back to the original path and rescan. `.conduit-` names are reserved and excluded from scans. Pending renames are reconciled at startup; promoted revisions do not enter automatic workflows again.
+
+## Develop and test
+
+Linux with `/proc`, Go 1.26+, a C compiler for SQLite, Node 22.12+ with npm, FFmpeg and FFprobe (including libx264 and libx265 for media tests). Frontend assets are built **before** compiling the server.
+
+```sh
+make build                 # npm ci when needed, Vite build, bin/server and bin/worker
+make check                 # Svelte/TypeScript checks and go vet
+make test                  # Go tests including real media and HTTP worker integration
+mkdir -p data/{media,auth,config,cache,staging}
+export MEDIA_DIR="$PWD/data/media" STAGING_DIR="$PWD/data/staging"
+export WORKER_TOKEN_FILE="$PWD/data/auth/worker-token"
+CONFIG_DIR="$PWD/data/config" ./bin/server &
+# Once /healthz is ready, from the same environment:
+CACHE_DIR="$PWD/data/cache" ./bin/worker
+```
+
+For hot reload, `npm --prefix web run dev` proxies `/api` to the local server on port 8080. Do not run the native and Compose servers against the same database. SQLite migrations are sequential SQL files in `internal/store/migrations`, embedded and applied transactionally at startup using `PRAGMA user_version`.
+
+[Architecture](docs/architecture.md) · [API](docs/api.md) · [Roadmap](docs/roadmap.md) · [License](LICENSE)

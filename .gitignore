@@ -1,0 +1,12 @@
+/bin/
+/web/node_modules/
+/web/dist/
+/web/.svelte-kit/
+/data/
+/config/
+/media/
+/cache/
+/staging/
+.env
+*.db-shm
+*.db-wal

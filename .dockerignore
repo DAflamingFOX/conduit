@@ -1,0 +1,17 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!web/
+!web/package*.json
+!web/embed.go
+!web/index.html
+!web/tsconfig.json
+!web/svelte.config.js
+!web/vite.config.ts
+!web/src/
+!web/src/**
+**/*_test.go

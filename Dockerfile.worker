@@ -1,0 +1,17 @@
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY internal/engine/ ./internal/engine/
+COPY internal/protocol/ ./internal/protocol/
+COPY internal/processors/ ./internal/processors/
+COPY internal/worker/ ./internal/worker/
+COPY cmd/worker/ ./cmd/worker/
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/worker ./cmd/worker
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN install -d -m 1777 /cache
+COPY --from=build /out/worker /usr/local/bin/conduit-worker
+ENTRYPOINT ["/usr/local/bin/conduit-worker"]
