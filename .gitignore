@@ -8,5 +8,9 @@
 /cache/
 /staging/
 .env
+.env.*
+!.env.example
+worker-token
+*.db
 *.db-shm
 *.db-wal

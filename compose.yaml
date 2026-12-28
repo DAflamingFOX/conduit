@@ -1,9 +1,6 @@
 services:
   server:
-    build:
-      context: .
-      dockerfile: Dockerfile.server
-    image: conduit-server:local
+    image: ${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-server:${CONDUIT_TAG:-latest}
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true
@@ -29,10 +26,7 @@ services:
       start_period: 10s
 
   worker:
-    build:
-      context: .
-      dockerfile: Dockerfile.worker
-    image: conduit-worker:local
+    image: ${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-worker:${CONDUIT_TAG:-latest}
     depends_on:
       server:
         condition: service_healthy

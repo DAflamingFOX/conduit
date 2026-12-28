@@ -1,0 +1,158 @@
+name: Container images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'daflamingfox' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.destination.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Check console, vet Go and run integration tests
+        run: make check test
+      - name: Determine publication eligibility
+        id: destination
+        if: >-
+          github.event_name != 'pull_request' && !github.event.deleted &&
+          (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag'))
+        env:
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo '::warning::Build only: set the DOCKERHUB_TOKEN Actions secret and run this workflow on main to publish.'
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  images:
+    name: Build and smoke-test linux/${{ matrix.arch }}
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      CONDUIT_TAG: sha-${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build both images natively
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            compose.yaml
+            compose.override.yaml
+          load: true
+          set: |
+            *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+            server.cache-from=type=gha,scope=server-${{ matrix.arch }}
+            server.cache-to=type=gha,scope=server-${{ matrix.arch }},mode=max
+            worker.cache-from=type=gha,scope=worker-${{ matrix.arch }}
+            worker.cache-to=type=gha,scope=worker-${{ matrix.arch }},mode=max
+      - name: Test the standalone Compose deployment
+        run: |
+          for service in server worker; do
+            docker tag "conduit-$service:local" "$DOCKERHUB_NAMESPACE/conduit-$service:$CONDUIT_TAG"
+          done
+          docker compose -f compose.yaml up --no-build --pull never -d --wait --wait-timeout 60
+          curl -fsS http://127.0.0.1:8080/healthz
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:8080/api/state | jq -e \
+              'any(.workers[]; .online and (.capabilities | index("encoder:libx264") != null))'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo '::error::No online H.264 worker registered'
+          exit 1
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose -f compose.yaml logs
+      - name: Log in to Docker Hub
+        if: needs.checks.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ env.DOCKERHUB_NAMESPACE }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push the tested platform images
+        if: needs.checks.outputs.publish == 'true'
+        run: |
+          for service in server worker; do
+            docker push "$DOCKERHUB_NAMESPACE/conduit-$service:$CONDUIT_TAG"
+          done
+
+  publish:
+    name: Publish multi-platform tags
+    needs: [checks, images]
+    if: needs.checks.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ env.DOCKERHUB_NAMESPACE }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Combine amd64 and arm64 and verify both manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="sha-$GITHUB_SHA"
+          for service in server worker; do
+            image="$DOCKERHUB_NAMESPACE/conduit-$service"
+            docker buildx imagetools create -t "$image:$tag" "$image:$tag-amd64" "$image:$tag-arm64"
+            docker buildx imagetools inspect --raw "$image:$tag" | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+          done
+          # Do not let an old manual rerun move latest back to an earlier commit.
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            alias_tag="$GITHUB_REF_NAME"
+          elif [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
+            alias_tag=latest
+          else
+            echo 'main has advanced; keeping only the commit tag.'
+            exit 0
+          fi
+          for service in server worker; do
+            image="$DOCKERHUB_NAMESPACE/conduit-$service"
+            docker buildx imagetools create -t "$image:$alias_tag" "$image:$tag"
+            echo "- \`$image:$alias_tag\` (\`$tag\`)" >> "$GITHUB_STEP_SUMMARY"
+          done

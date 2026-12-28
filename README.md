@@ -4,7 +4,27 @@ A local-first job queue for shared files. A Go server indexes libraries, serves 
 
 ## Start with Docker Compose
 
-Use a current Docker Engine and Compose v2.20.2+ with BuildKit. From this directory:
+Use a current Docker Engine and Compose v2.20.2+. The server and worker run on Linux amd64 and arm64. No local registry or build tools are needed on the deployment host.
+
+### Run prebuilt Docker Hub images
+
+On the server, download just `compose.yaml` into a dedicated directory. The default images are [daflamingfox/conduit-server](https://hub.docker.com/r/daflamingfox/conduit-server) and [daflamingfox/conduit-worker](https://hub.docker.com/r/daflamingfox/conduit-worker).
+
+```sh
+mkdir -p conduit/data/media && cd conduit
+curl -fSL https://raw.githubusercontent.com/DAflamingFOX/conduit/main/compose.yaml -o compose.yaml
+# Optionally set MEDIA_PATH=/srv/media in .env before starting.
+docker compose up -d --pull always --no-build --wait
+docker compose logs --tail 20 worker
+```
+
+The dashboard is bound to the server's loopback address. For remote testing, run `ssh -N -L 18080:127.0.0.1:8080 user@your-server` from your workstation and open **http://127.0.0.1:18080**. Do not expose the unauthenticated dashboard to the internet.
+
+Repeat `docker compose up -d --pull always --no-build --wait` to update. Both services share `CONDUIT_TAG` (default `latest`). Pin a tested pair by setting `CONDUIT_TAG=sha-<full-commit-sha>` or a published `vX.Y.Z` tag in `.env`. To switch versions, back up the database first; older binaries may not accept newer schemas.
+
+### Build from a source checkout
+
+The repository includes `compose.override.yaml`, automatically loaded for local builds. It builds and tags `conduit-server:local` and `conduit-worker:local` instead of pulling the published images. To use Hub images inside a checkout, pass `-f compose.yaml` explicitly to every Compose command.
 
 ```sh
 mkdir -p data/media
@@ -14,6 +34,8 @@ docker compose logs -f worker
 ```
 
 Open **http://127.0.0.1:8080**. The server creates a random worker credential on first boot. The worker reads it from a separate read-only mount and automatically registers. `docker compose down` stops the services without removing the library, database, credentials or staged outputs. The image build needs access to package registries; the running application needs only local storage and a network between server, workers and browser.
+
+### Process a file
 
 1. **Libraries → Add library**: name the library and set its folder to `.` for the media mount or a relative subdirectory such as `films`. Click **Scan**. Expand a file row for metadata. Library roots cannot overlap; directory symlinks are not followed.
 2. **Workflows → New workflow**: name it, change **Processor** to **Transcode video**, and choose the encoder, CRF, preset and container. The editor adds a video rule. Keep **Publish output** checked. Optionally add a thumbnail step with its own ID. Click **Create workflow**.
@@ -41,13 +63,12 @@ The containers drop Linux capabilities and have read-only root filesystems. With
 `docker compose up -d --scale worker=2` adds a worker on the same host. Leave `WORKER_ID` unset when scaling so each hostname is distinct. Set a unique stable `WORKER_ID` and optional `WORKER_NAME` per independent deployment if you want identity and pause state to survive a container recreation. Each worker runs one attempt at a time. A worker needs only the shared input path, the shared incoming directory, the credential and outbound HTTP access to the server.
 
 ```sh
-docker build -f Dockerfile.worker -t conduit-worker:local .
 docker run --rm --read-only --cap-drop ALL \
   -e SERVER_URL=https://conduit.internal -e WORKER_ID=render-02 \
   -e WORKER_TOKEN_FILE=/run/secrets/worker-token \
   -v /srv/conduit/worker-token:/run/secrets/worker-token:ro \
   -v /srv/media:/media:ro -v /srv/staging/incoming:/staging/incoming \
-  -v render-02-cache:/cache conduit-worker:local
+  -v render-02-cache:/cache daflamingfox/conduit-worker:latest
 ```
 
 The server builds separately with `docker build -f Dockerfile.server -t conduit-server:local .`. Both binaries accept `WORKER_TOKEN` or `WORKER_TOKEN_FILE` (environment value takes precedence), `MEDIA_DIR` and `STAGING_DIR`. The server also accepts `CONFIG_DIR`, `LISTEN_ADDR` and `ENABLE_REPLACEMENT`. The worker accepts `SERVER_URL`, `WORKER_ID`, `WORKER_NAME` and `CACHE_DIR`.
@@ -59,6 +80,19 @@ The server builds separately with `docker build -f Dockerfile.server -t conduit-
 - Workers renew a 20-second lease. Cancellation, expiry and re-registration fence old results. Abandoned jobs are reassigned up to **Maximum attempts**; processor or validation failures require manual retry. After shutdown or loss of a worker, allow a lease interval for reassignment. Each worker needs its own local cache directory; on startup it locks that directory and removes abandoned `.conduit-attempt-*` scratch folders. The server reclaims uploads belonging to closed attempts and never sweeps accepted results.
 - Interrupted scans are marked in Libraries. Re-scan to reconcile missing files. Stop the server before copying the entire config directory for backup; keep staging and the database consistent when restoring. Run only one server against a database.
 - Replacement is separate from processing. Only enable it after testing on disposable media: set **both** `ENABLE_REPLACEMENT=true` and `SERVER_MEDIA_MODE=rw` in `.env`, then `docker compose up -d`. The worker mount remains read-only. **History → Replace original** is offered only for eligible same-extension video outputs and requires confirmation. The server independently validates a temporary copy beside the source, requires unchanged input and no active jobs for that file, hard-links `.conduit-backup-<artifact-id>` in the same directory, then atomically renames the new file. The filesystem must support hard links and atomic rename. The original backup stays until the operator removes it. To restore, stop processing, move the backup back to the original path and rescan. `.conduit-` names are reserved and excluded from scans. Pending renames are reconciled at startup; promoted revisions do not enter automatic workflows again.
+
+## Publish images
+
+[Container images](https://github.com/DAflamingFOX/conduit/actions/workflows/images.yml) runs the frontend checks, Go vet and tests, then builds and starts the actual server and worker on native Linux amd64 and arm64 runners. Pull requests only build and test. The deployment tags are published after both platforms pass.
+
+| Trigger | Docker Hub tags for each service |
+| --- | --- |
+| Push to `main` or **Run workflow** on `main` | `latest` for the current tip, `sha-<full-commit-sha>` |
+| Push a version tag such as `v1.2.3` | `v1.2.3`, `sha-<full-commit-sha>`; does not move `latest` |
+
+Publishing requires a Docker Hub account with push access to `conduit-server` and `conduit-worker`. Check both repositories are public for anonymous pulls. In **GitHub → Settings → Secrets and variables → Actions**, set repository variable `DOCKERHUB_NAMESPACE` to the Docker ID and secret `DOCKERHUB_TOKEN` to a [Docker personal access token](https://docs.docker.com/security/access-tokens/personal-access-tokens/) with repository read/write access. Do not use the account password or commit a token. Without the secret, Actions reports a warning and runs build checks only. After adding the secret, run the workflow on `main`. No registry credentials belong on the deployment host for public images.
+
+The architecture-specific `sha-…-amd64` and `sha-…-arm64` tags are build inputs for the combined manifests. Use the shared tags above for deployment. Forks can set `DOCKERHUB_NAMESPACE` in the server's `.env` to match their publishing account.
 
 ## Develop and test
 

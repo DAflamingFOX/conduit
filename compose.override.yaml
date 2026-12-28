@@ -1,0 +1,13 @@
+# Auto-loaded by docker compose in a source checkout. A server running
+# prebuilt Docker Hub images only needs compose.yaml, without this override.
+services:
+  server:
+    image: conduit-server:local
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+  worker:
+    image: conduit-worker:local
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
