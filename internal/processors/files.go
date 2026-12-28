@@ -7,12 +7,11 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"syscall"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 )
 
 func New() engine.Registry {
@@ -24,30 +23,12 @@ func New() engine.Registry {
 	}
 }
 
-// Paths are rooted by the caller, and may themselves be pinned /proc/self/fd
-// references. Check the opened descriptor, not a separate stat of the path.
-func openRegular(path string) (*os.File, int64, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, 0, err
-	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
-	}
-	if err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	return f, info.Size(), nil
-}
-
 // Always create a distinct file, including when a processor is used directly.
 func transform(ctx context.Context, t engine.Task, process func(in, out *os.File, size int64) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	in, size, err := openRegular(t.Input)
+	in, info, err := safefile.Open(t.Input)
 	if err != nil {
 		return err
 	}
@@ -64,7 +45,7 @@ func transform(ctx context.Context, t engine.Task, process func(in, out *os.File
 			os.Remove(t.Output)
 		}
 	}()
-	if err := process(in, out, size); err != nil {
+	if err := process(in, out, info.Size()); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -121,7 +102,7 @@ func (f fileOp) Run(ctx context.Context, t engine.Task) error {
 }
 
 func (f fileOp) Validate(ctx context.Context, t engine.Task) error {
-	out, size, err := openRegular(t.Output)
+	out, outputInfo, err := safefile.Open(t.Output)
 	if err != nil {
 		return err
 	}
@@ -142,12 +123,12 @@ func (f fileOp) Validate(ctx context.Context, t engine.Task) error {
 	var src *os.File
 	var expected []byte
 	if !f.compress || t.Original {
-		in, originalSize, err := openRegular(t.Input)
+		in, inputInfo, err := safefile.Open(t.Input)
 		if err != nil {
 			return err
 		}
 		defer in.Close()
-		if !f.compress && size != originalSize {
+		if !f.compress && outputInfo.Size() != inputInfo.Size() {
 			return errors.New("copy size differs from source")
 		}
 		src = in

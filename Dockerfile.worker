@@ -1,7 +1,9 @@
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+RUN go mod download
 COPY internal/engine/ ./internal/engine/
+COPY internal/safefile/ ./internal/safefile/
 COPY internal/protocol/ ./internal/protocol/
 COPY internal/processors/ ./internal/processors/
 COPY internal/worker/ ./internal/worker/

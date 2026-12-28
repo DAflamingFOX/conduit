@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 )
 
 const scratchPrefix = ".conduit-attempt-"
@@ -105,22 +106,6 @@ func openDirectory(parent *os.Root, name string) (*os.Root, error) {
 	return dir, nil
 }
 
-func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := file.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", name)
-	}
-	if err != nil {
-		file.Close()
-		return nil, nil, err
-	}
-	return file, info, nil
-}
-
 func matchesRevision(info fs.FileInfo, meta engine.Metadata) bool {
 	matches := func(key string, value int64) bool {
 		return meta[key] == "" || meta[key] == strconv.FormatInt(value, 10)
@@ -144,7 +129,7 @@ func (a *attempt) process(ctx context.Context) error {
 	if !plan.Compatible(a.registration.Capabilities) {
 		return errors.New("assigned workflow requires unavailable capabilities")
 	}
-	source, info, err := openRegular(a.media, l.Path)
+	source, info, err := safefile.OpenIn(a.media, l.Path)
 	if err != nil {
 		return err
 	}
@@ -162,8 +147,7 @@ func (a *attempt) process(ctx context.Context) error {
 		}
 	}()
 	// Processors reopen this pinned file, never the mutable media path.
-	pinned := fmt.Sprintf("/proc/self/fd/%d", source.Fd())
-	if err := a.registry.Execute(ctx, plan, pinned, cache, l.Metadata, a.progress); err != nil {
+	if err := a.registry.Execute(ctx, plan, safefile.Path(source), cache, l.Metadata, a.progress); err != nil {
 		return err
 	}
 	scratch, err := os.OpenRoot(cache)
@@ -203,7 +187,7 @@ func (r cancelReader) Read(p []byte) (int, error) {
 }
 
 func publish(ctx context.Context, scratch, dest *os.Root, name string) error {
-	src, _, err := openRegular(scratch, name)
+	src, _, err := safefile.OpenIn(scratch, name)
 	if err != nil {
 		return err
 	}

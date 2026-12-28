@@ -21,6 +21,7 @@ SQLite migrations ship with the binary. Transactions serialize claims, completio
 - `internal/engine`: portable workflow contracts, selection and execution.
 - `internal/processors`: built-in filesystem and FFmpeg adapters, discovery and validation.
 - `internal/protocol`: shared worker API messages.
+- `internal/safefile`: regular-file access shared by scanners, processors and workers, including NFS write delegation handoff.
 - `internal/store`: SQLite migrations and durable state transitions.
 - `internal/server`: scanning, finalization, REST, SSE and scheduling.
 - `internal/worker`: outbound client and execution lifecycle.

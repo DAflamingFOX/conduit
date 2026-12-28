@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 )
 
 type thumbnail struct{}
@@ -38,11 +39,12 @@ func (thumbnail) Validate(ctx context.Context, t engine.Task) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, size, err := openRegular(t.Output)
+	out, info, err := safefile.Open(t.Output)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
+	size := info.Size()
 	if size > 2<<20 {
 		return errors.New("thumbnail exceeds 2 MiB")
 	}

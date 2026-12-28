@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 
+	"conduit/internal/safefile"
 	"conduit/internal/store"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) replace(ctx context.Context, id int64) error {
 		return fmt.Errorf("%w: %v", store.ErrConflict, err)
 	}
 	defer source.Close()
-	result, staged, err := regular(s.stage, v.Artifact.Path)
+	result, staged, err := safefile.OpenIn(s.stage, v.Artifact.Path)
 	if err != nil {
 		return err
 	}
@@ -87,7 +88,7 @@ func (s *Server) replace(ctx context.Context, id int64) error {
 	if info.Size() != staged.Size() || revision(info) == v.Source.Revision {
 		return fmt.Errorf("%w: ambiguous replacement revision", errRejected)
 	}
-	if err := s.registry.ValidateOutput(ctx, plan, op, pinned(source), path.Join(s.media.Name(), tmp), v.Source.Metadata); err != nil {
+	if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), path.Join(s.media.Name(), tmp), v.Source.Metadata); err != nil {
 		return fmt.Errorf("%w: %v", errRejected, err)
 	}
 	updated := fileRecord(v.Source.Path, info)
@@ -143,7 +144,7 @@ func (s *Server) recoverPromotions() error {
 }
 
 func (s *Server) recoverOne(p store.Promotion) error {
-	file, info, err := regular(s.media, p.Path)
+	file, info, err := safefile.OpenIn(s.media, p.Path)
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 
 	"conduit/internal/engine"
 	"conduit/internal/protocol"
+	"conduit/internal/safefile"
 	"conduit/internal/store"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) complete(ctx context.Context, r protocol.Report) error {
 }
 
 func (s *Server) currentSource(f store.File) (*os.File, os.FileInfo, error) {
-	file, info, err := regular(s.media, f.Path)
+	file, info, err := safefile.OpenIn(s.media, f.Path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -152,8 +153,8 @@ func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Executio
 			continue
 		}
 		name := op.Filename()
-		out := path.Join(pinned(dir), name)
-		if err := s.registry.ValidateOutput(ctx, plan, op, pinned(source), out, x.Source.Metadata); err != nil {
+		out := path.Join(safefile.Path(dir), name)
+		if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), out, x.Source.Metadata); err != nil {
 			return fmt.Errorf("%s: %w", op.ID, err)
 		}
 		info, err := os.Lstat(out)

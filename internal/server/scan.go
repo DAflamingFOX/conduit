@@ -10,9 +10,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 	"conduit/internal/store"
 )
 
@@ -101,32 +101,13 @@ func fileRecord(pathname string, info fs.FileInfo) store.File {
 	return store.File{Path: pathname, Size: info.Size(), Modified: info.ModTime().UnixMilli(), Revision: revision(info)}
 }
 
-func regular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := file.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", name)
-	}
-	if err != nil {
-		file.Close()
-		return nil, nil, err
-	}
-	return file, info, nil
-}
-
-// Processors reopen the pinned descriptor rather than resolving a mutable library path.
-func pinned(file *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", file.Fd()) }
-
 func (s *Server) analyze(ctx context.Context, f *store.File, source *os.File, info fs.FileInfo) {
 	f.Metadata = engine.Metadata{
 		"file.name": path.Base(f.Path), "file.ext": strings.ToLower(path.Ext(f.Path)),
 		"file.size": strconv.FormatInt(info.Size(), 10), "file.modified": strconv.FormatInt(info.ModTime().UnixMilli(), 10),
 		"file.mtimeNs": strconv.FormatInt(info.ModTime().UnixNano(), 10),
 	}
-	engine.Analyze(ctx, pinned(source), f.Metadata, s.analyzers...)
+	engine.Analyze(ctx, safefile.Path(source), f.Metadata, s.analyzers...)
 }
 
 func (s *Server) walk(ctx context.Context, scan store.Scan) error {
@@ -174,7 +155,7 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 			return err
 		}
 		if !cached {
-			source, opened, err := regular(s.media, name)
+			source, opened, err := safefile.OpenIn(s.media, name)
 			if err != nil {
 				return err
 			}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 )
 
 type transcode struct{}
@@ -109,7 +110,7 @@ func (p transcode) Validate(ctx context.Context, t engine.Task) error {
 	if _, err := p.Describe(t.Config, ""); err != nil {
 		return err
 	}
-	in, _, err := openRegular(t.Input)
+	in, _, err := safefile.Open(t.Input)
 	if err != nil {
 		return err
 	}
@@ -118,7 +119,7 @@ func (p transcode) Validate(ctx context.Context, t engine.Task) error {
 	if err != nil {
 		return err
 	}
-	out, _, err := openRegular(t.Output)
+	out, _, err := safefile.Open(t.Output)
 	if err != nil {
 		return err
 	}

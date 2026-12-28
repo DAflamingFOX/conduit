@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"conduit/internal/engine"
+	"conduit/internal/safefile"
 )
 
 const (
@@ -126,7 +127,7 @@ type Probe struct{}
 func (Probe) Namespace() string { return "media" }
 
 func (Probe) Analyze(ctx context.Context, path string) (engine.Metadata, error) {
-	in, _, err := openRegular(path)
+	in, _, err := safefile.Open(path)
 	if err != nil {
 		return nil, err
 	}
