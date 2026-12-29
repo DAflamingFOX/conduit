@@ -16,8 +16,9 @@ Verified locally on Linux/amd64 with Go 1.26, FFmpeg and CGO enabled:
 - Focused processor and store race tests passed, including new regression cases for copied PGS-style cues without durations and attachment evidence mapping.
 - Temporary non-committed probes confirmed the actual rejected PGS output now validates and the actual multi-attachment server report produces prepared review evidence; `bash -n scripts/smoke-compose.sh` passed.
 - Local packaged lanes passed on new local images `conduit-server:local` (`fb35ab372548…`) and `conduit-worker:local` (`0703a7537027…`): default smoke build/run, prebuilt `--interactive`, prebuilt `--interactive-writable`, and prebuilt `--upgrade` using the schema-6 rehearsal pair and matching previous Compose file. Each lane passed its server/report/restart/compare assertions and cleaned up its containers, networks and private fixture.
+- Real-browser smoke on the new local candidate passed in managed Chromium via the single-use bootstrap URL: console connected at 1360×920 and 390×844 with no horizontal overflow, Review showed 5 pending with replacement disabled, History showed 5 successes, and post-logout reload returned 401 with private UI removed. Full browser acceptance (client deadline virtual time, playback/seek/download flows, media failure paths and writable install/restore) was not rerun.
 
-Not rerun on this candidate commit: real-browser desktop/phone acceptance, distributed two-host rehearsal, CI publication and native arm64 digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
+Not rerun on this candidate commit: full real-browser acceptance, distributed two-host rehearsal, CI publication and native arm64 digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
 ## Prior verified checkpoint (`ff1d7d24…`)
 
