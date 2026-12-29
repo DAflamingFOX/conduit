@@ -1,6 +1,6 @@
 # Conduit handoff
 
-**Next decision:** maintain supervised read-only operation with writes disabled, automatic purge off and retained originals/backups; any future write window or backup retirement requires new explicit authorization. amd64 qualification is complete with operator waivers for native arm64 and the reduced five-clip sample.
+**Next decision:** production now runs the qualified published digest pair behind the authenticated HTTPS proxy with the qualified change ledger preserved; maintain supervised read-only operation with writes disabled, automatic purge off and retained originals/backups. Any future write window, backup retirement, or upgrade requires new explicit authorization. amd64 qualification is complete with operator waivers for native arm64 and the reduced five-clip sample.
 
 ## Current candidate (`00d2e7e8…`, published)
 
@@ -12,6 +12,8 @@ Published digest pair from main-push workflow run `52574190937`:
 Verified: workflow checks, native amd64 and arm64 build/smoke, and `Publish verified image pair` all succeeded; raw index manifest SHA-256 equals each digest ref, platforms are exactly `linux/amd64` and `linux/arm64`, and OCI revision labels equal `00d2e7e…` on both roles. Post-publication amd64 digest-pair smoke lanes passed: prebuilt default, interactive, interactive-writable and upgrade/rollback with the schema-6 rehearsal previous pair and Compose file.
 
 **Operator arm64 waiver (2026-12-29):** skip native arm64 tests/qualification because no arm64 systems are available; the published pair remains multiarch, and no amd64-only build change has been made.
+
+**Production cutover (2026-12-29):** authorized production cutover to the published digest pair completed. Both role quadlets are pinned to the digest refs with automatic image updates removed; the HTTPS admin/worker proxy runs as an enabled user service; persistent production config, auth/TLS/proxy state, qualified database/change ledger and staging were migrated from the isolated qualification instance. Legacy production config/state and original quadlets were archived in a cutover backup; legacy staging was left untouched. Verified after cutover and a clean server-service restart: public health 200, anonymous/spoofed state 401, authenticated state/changes 200, admin worker-route 404, worker-route remote-IP trust boundary, old direct port closed, only loopback backend exposure, worker `sapphire-ro6` online/active with healthy cache/incoming/stage/media admission, 5 succeeded jobs, 4 committed change batches/4 file changes, 0 holds, 0 pending replacements, `scanInterval=0`, `ENABLE_REPLACEMENT=false`, media mounts read-only, library hashes matching the expected post-§7 state, retained backups intact, and ledger/worker reconnection persisting across restart. The legacy production database and staging were not merged into the qualified ledger.
 
 **Operator playback/sample acceptance (2026-12-29):** accepted the reduced five-of-fifteen sample count and marked full-title playback/track/HDR/timing acceptance complete for the five restaged clips.
 
