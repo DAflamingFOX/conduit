@@ -143,6 +143,8 @@ The image workflow checks code and exercises standalone Compose on native Linux 
 
 ## Develop and test
 
+Start with the [contributor guide](CONTRIBUTING.md) for setup and focused checks. Returning agents should read [AGENTS.md](AGENTS.md) and the [latest verified handoff](HANDOFF.md).
+
 Linux with `/proc`, Go 1.26+, a C compiler for SQLite, Node 22.12+ with npm, FFmpeg and FFprobe (including libx264, libx265, libsvtav1, AAC, libopus, SSIM and scdet for media tests). Frontend assets are built **before** compiling the server. Use the fresh deployment setup above for the proxy key and allowed user.
 
 ```sh
