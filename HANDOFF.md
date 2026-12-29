@@ -1,6 +1,6 @@
 # Conduit handoff
 
-**Next decision:** obtain operator playback acceptance for the restaged sample (or explicit acceptance of the reduced sample count), full browser acceptance, and native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. The §7 supervised write sequence is complete; writes remain disabled and no further writes are authorized without a new explicit window.
+**Next decision:** obtain operator playback acceptance for the restaged sample (or explicit acceptance of the reduced sample count) and full browser acceptance. The §7 supervised write sequence is complete; writes remain disabled and no further writes are authorized without a new explicit window. Native arm64 qualification is waived by the operator because no arm64 systems are available.
 
 ## Current candidate (`00d2e7e8…`, published)
 
@@ -10,6 +10,8 @@ Published digest pair from main-push workflow run `52574190937`:
 - revision `00d2e7e8371b2e7f7db25a9ca634702988d75557` (fix commit `c4d07cc8c96de0ceacb1c3deec57b72189b4177a` plus handoff commits)
 
 Verified: workflow checks, native amd64 and arm64 build/smoke, and `Publish verified image pair` all succeeded; raw index manifest SHA-256 equals each digest ref, platforms are exactly `linux/amd64` and `linux/arm64`, and OCI revision labels equal `00d2e7e…` on both roles. Post-publication amd64 digest-pair smoke lanes passed: prebuilt default, interactive, interactive-writable and upgrade/rollback with the schema-6 rehearsal previous pair and Compose file.
+
+**Operator arm64 waiver (2026-12-29):** skip native arm64 tests/qualification because no arm64 systems are available; the published pair remains multiarch, and no amd64-only build change has been made.
 
 Two defects found during authorized five-clip sample staging on the published `ff1d7d24…` pair were fixed:
 
@@ -30,7 +32,7 @@ Requalified on the published `00d2e7e…` digest pair in an isolated two-host en
 - §6 restaging passed on a fresh empty read-only instance with fresh credentials/DB/staging/cache: library baseline metadata/full SHA-256 unchanged; 15/15 scanned and analyzed (13 compliant, 2 tracks-classified); approved five-clip manual copy-only batch all succeeded (no failures/cancellations). The two defect classes are fixed: attachment-heavy clip and HDMV PGS clip both finalized `verified`; two HDR-warning clips remain conservatively `ineligible` with explicit warnings. Three pending replacements remained before the §7 sequence; replacement disabled; zero changes/reservations at restaging; both `/media` mounts read-only; staged hashes match reports; incoming only marker, validating/rejected empty, worker cache empty. The instance was later used for §7 and returned to read-only.
 - §7 supervised write sequence completed on the real library: canary `tv-720p-stereo.mkv` install+restore, then two further one-at-a-time installs of `anime-1080p-dual.mkv` and `movie-2160p-surround.mkv` with fresh verified SQLite backups, independent originals, paired downloads, identical stream layouts, full decode/audio/subtitle checks and single confirmations. Canary restored to exact original hash/metadata and its original `unconfined_u` xattr label. Anime and movie are installed to their verified outputs; retained backups `.conduit-swap-3`/`.conduit-swap-4` hold exact originals; labels for their live/backup pairs remain `system_u:object_r:container_file_t:s0` per explicit authorization (original unconfined_u labels recorded privately). Retained `.conduit-swap-1` holds canary staged output. Writes disabled again: server/worker `/media` read-only, replacement disabled, no holds, 15 originals match expected post-install hashes/metadata, changes total 4, pending replacements 0.
 
-Not rerun on this candidate commit: full real-browser acceptance, full-title operator playback/track/HDR acceptance on the restaged five clips (automated decode/track/audio/subtitle checks passed for the canary and both further installs), and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
+Not rerun on this candidate commit: full real-browser acceptance and full-title operator playback/track/HDR acceptance on the restaged five clips (automated decode/track/audio/subtitle checks passed for the canary and both further installs). Native arm64 post-publication digest smoke is waived by the operator. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
 ## Prior verified checkpoint (`ff1d7d24…`)
 
@@ -44,7 +46,7 @@ Not rerun on this candidate commit: full real-browser acceptance, full-title ope
 
 1. §7 supervised installs are complete; retain originals/backups throughout retention, keep automatic purge off, and do not write again without a new explicit per-file window.
 2. Obtain operator full-title playback/track/HDR/time acceptance for the five restaged clips, and explicit operator acceptance of the reduced sample count (5 of 15, below the 20-title threshold).
-3. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host; CI native arm64 build/smoke passed pre-publication only.
+3. Native arm64 post-publication digest pull/smoke is waived by the operator (no arm64 systems); CI native arm64 build/smoke passed pre-publication only. No amd64-only workflow/build change has been made.
 4. Full browser acceptance on the new build (client deadline virtual time, playback/seek/download paths, media failure paths and writable install/restore) remains to be rerun.
 5. No automatic scans, automatic workflows or automatic purge are authorized. Any later write requires explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement.
 
