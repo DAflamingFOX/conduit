@@ -95,6 +95,8 @@ jobs:
             server.cache-to=type=gha,scope=server-${{ matrix.arch }},mode=max
             worker.cache-from=type=gha,scope=worker-${{ matrix.arch }}
             worker.cache-to=type=gha,scope=worker-${{ matrix.arch }},mode=max
+      - name: Install fixture generator and output probe on the native runner
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test the standalone Compose deployment
         run: |
           for service in server worker; do
