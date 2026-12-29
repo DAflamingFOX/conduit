@@ -91,6 +91,26 @@ func TestRenderValidationSubtitleConversion(t *testing.T) {
 	check(a, []subtitleCue{{start: math.NaN(), duration: 0.2}}, -1)
 }
 
+func TestRenderValidationCopiedBitmapSubtitleWithoutDuration(t *testing.T) {
+	leftVideo := &payload{timed: true, first: 0}
+	rightVideo := &payload{timed: true, first: 0}
+	cue := subtitleCue{start: 0.125, duration: math.NaN(), hash: [32]byte{1}}
+	check := func(src, dst string, a, b subtitleCue, wantErr bool) {
+		t.Helper()
+		from := &payload{count: 1, cues: []subtitleCue{a}}
+		to := &payload{count: 1, cues: []subtitleCue{b}}
+		_, err := compareCues(t.Context(), &stream{Codec: src}, &stream{Codec: dst}, from, to, leftVideo, rightVideo)
+		if (err != nil) != wantErr {
+			t.Fatalf("%s -> %s: expected error=%v; got %v", src, dst, wantErr, err)
+		}
+	}
+	check("hdmv_pgs_subtitle", "hdmv_pgs_subtitle", cue, cue, false)
+	check("hdmv_pgs_subtitle", "hdmv_pgs_subtitle", cue, subtitleCue{start: 0.275, duration: math.NaN(), hash: [32]byte{1}}, true)
+	check("hdmv_pgs_subtitle", "hdmv_pgs_subtitle", cue, subtitleCue{start: 0.125, duration: 0.2, hash: [32]byte{1}}, true)
+	check("hdmv_pgs_subtitle", "subrip", cue, subtitleCue{start: 0.125, duration: math.NaN(), hash: [32]byte{1}}, true)
+	check("hdmv_pgs_subtitle", "hdmv_pgs_subtitle", cue, subtitleCue{start: math.NaN(), duration: math.NaN(), hash: [32]byte{1}}, true)
+}
+
 func TestRenderValidationSecondaryDecode(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")

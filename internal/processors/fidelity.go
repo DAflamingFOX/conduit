@@ -63,13 +63,22 @@ func compareCues(ctx context.Context, src, dst *stream, a, b, videoA, videoB *pa
 		if src.Codec == dst.Codec && x.hash != y.hash {
 			return n, errors.New("copied subtitle payload changed")
 		}
-		if videoA == nil || videoB == nil || !videoA.timed || !videoB.timed || !(x.duration > 0 && y.duration > 0) {
+		if videoA == nil || videoB == nil || !videoA.timed || !videoB.timed || math.IsNaN(x.start) || math.IsNaN(y.start) {
+			return n, errors.New("missing subtitle or video timing")
+		}
+		// Bitmap subtitles such as PGS have no packet duration in FFprobe.
+		// A same-codec copy already matched the packet payload hash, so compare
+		// the known start offset and accept only when both durations are absent.
+		// Conversions still require positive durations on both sides.
+		hasDuration := x.duration > 0 && y.duration > 0
+		if !hasDuration && !(src.Codec == dst.Codec && math.IsNaN(x.duration) && math.IsNaN(y.duration)) {
 			return n, errors.New("missing subtitle or video timing")
 		}
 		start := (x.start - videoA.first) - (y.start - videoB.first)
 		// FFprobe outputs times to six decimal places. Round off only the
 		// floating point noise at the inclusive 50 ms boundary.
-		if !(math.Abs(start) <= 0.050000001 && math.Abs(start+x.duration-y.duration) <= 0.050000001) {
+		if !(math.Abs(start) <= 0.050000001) ||
+			hasDuration && !(math.Abs(start+x.duration-y.duration) <= 0.050000001) {
 			return n, errors.New("subtitle cue timing changed or unavailable")
 		}
 	}

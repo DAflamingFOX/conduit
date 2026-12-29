@@ -80,7 +80,7 @@ func (e *ReviewEvidence) parseMapping(raw []byte) error {
 	for i := range mapping.Tracks {
 		t := &mapping.Tracks[i]
 		if t.Index == nil || *t.Index < 0 || t.Kind == "" || t.Reason == "" || t.Before == nil ||
-			t.Before.Index == nil || *t.Before.Index != *t.Index || t.Before.Codec == "" ||
+			t.Before.Index == nil || *t.Before.Index != *t.Index || (t.Kind != "attachment" && t.Before.Codec == "") ||
 			t.BeforeBytes != nil && *t.BeforeBytes < 0 || t.AfterBytes != nil && *t.AfterBytes < 0 || t.Cues != nil && *t.Cues < 0 {
 			return ErrConflict
 		}
@@ -95,7 +95,7 @@ func (e *ReviewEvidence) parseMapping(raw []byte) error {
 			}
 		} else {
 			if t.OutputIndex == nil || *t.OutputIndex < 0 || t.After == nil || t.After.Index == nil ||
-				*t.After.Index != *t.OutputIndex || t.After.Codec == "" || outputs[*t.OutputIndex] {
+				*t.After.Index != *t.OutputIndex || (t.Kind != "attachment" && t.After.Codec == "") || outputs[*t.OutputIndex] {
 				return ErrConflict
 			}
 			outputs[*t.OutputIndex] = true

@@ -213,6 +213,7 @@ func TestReviewFramesFencedAndPaged(t *testing.T) {
 
 const (
 	audioCopy     = `{"index":1,"outputIndex":1,"kind":"audio","action":"copy","reason":"Selected audio language","before":{"index":1,"codec":"pcm_s16le"},"after":{"index":1,"codec":"pcm_s16le"}}`
+	attachment    = `{"index":5,"outputIndex":5,"kind":"attachment","action":"copy","reason":"Preserve extra stream","before":{"index":5,"codec":""},"after":{"index":5,"codec":""}}`
 	audioMix      = `{"index":1,"outputIndex":2,"kind":"audio","action":"mix","reason":"Add stereo copy","before":{"index":1,"codec":"pcm_s16le"},"after":{"index":2,"codec":"aac"}}`
 	audioDrop     = `{"index":7,"kind":"audio","action":"drop","reason":"Audio outside selection","before":{"index":7,"codec":"aac"}}`
 	audioCopy2    = `{"index":1,"outputIndex":2,"kind":"audio","action":"copy","reason":"Selected audio language","before":{"index":1,"codec":"pcm_s16le"},"after":{"index":2,"codec":"pcm_s16le"}}`
@@ -240,6 +241,9 @@ func TestReviewMeasurementIntegrity(t *testing.T) {
 	}{
 		{"copy mix and drop", func() FinishEvidence {
 			return withReviewMapping(verifiedEvidence(), &FramePages{}, true, reviewMapping(true, audioCopy, audioMix, audioDrop))
+		}, true},
+		{"attachment with empty codec", func() FinishEvidence {
+			return withReviewMapping(verifiedEvidence(), &FramePages{}, true, reviewMapping(true, attachment))
 		}, true},
 		{"duplicate timing", func() FinishEvidence { return duplicateFinding(base(), "timing") }, false},
 		{"duplicate mapping", func() FinishEvidence { return duplicateFinding(base(), "streams") }, false},
