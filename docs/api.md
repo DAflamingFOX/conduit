@@ -2,7 +2,7 @@
 
 JSON, same-origin, base `/api`. Send only documented fields. Resource IDs are integers except worker, step and review identifiers. Timestamps are Unix **milliseconds**; zero means unset. Successful admin mutations return JSON (including `{}`). Expect 400 for invalid input, 404 for missing resources, 409 for stale or blocked actions and 422 for rejected validation. API errors use `{error:string}`.
 
-Only `GET /healthz` is public. The [authenticating proxy](../README.md#authenticate-the-console) supplies exactly one `X-Conduit-Proxy-Token` and one `X-Conduit-User` on every administrative request, including assets and SSE. Missing or incorrect credentials are denied (401), as are unauthorized actors and cross-origin mutations (403). Never put the proxy token in client code. On denial clear private state and stop automatic reconnects until the operator authenticates again. Worker POST routes use a different credential.
+Only `GET /healthz` is public. The [authenticating proxy](deployment.md#authenticate-the-console) supplies exactly one `X-Conduit-Proxy-Token` and one `X-Conduit-User` on every administrative request, including assets and SSE. Missing or incorrect credentials are denied (401), as are unauthorized actors and cross-origin mutations (403). Never put the proxy token in client code. On denial clear private state and stop automatic reconnects until the operator authenticates again. Worker POST routes use a different credential.
 
 `GET /api/events` sends default SSE message events for invalidations. Refresh state on connection, reconnect and notification. Coalesce invalidations; the server closes streams within five minutes to recheck access on reconnect.
 

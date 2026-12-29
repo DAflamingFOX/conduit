@@ -33,7 +33,7 @@ Changes are serial, not a transaction across files. Recovery uses recorded ident
 
 ## Persistence and failure handling
 
-SQLite migrations ship with the binary. A server lifetime lock protects the database. Before upgrading a populated database, the server creates a private SQLite backup and checks its integrity and prior schema version. This does not replace a [coordinated offline backup](../README.md#upgrade-and-rollback). Short transactions serialize claims, completions, retries and queue edits; validation and hashing occur outside those transactions. The server resumes from the queue and expires abandoned leases; workers have no authoritative local state. Interrupted analyses retain partial reports but cannot queue.
+SQLite migrations ship with the binary. A server lifetime lock protects the database. Before upgrading a populated database, the server creates a private SQLite backup and checks its integrity and prior schema version. This does not replace a [coordinated offline backup](deployment.md#upgrade-and-rollback). Short transactions serialize claims, completions, retries and queue edits; validation and hashing occur outside those transactions. The server resumes from the queue and expires abandoned leases; workers have no authoritative local state. Interrupted analyses retain partial reports but cannot queue.
 
 ## Repository
 
@@ -46,4 +46,4 @@ SQLite migrations ship with the binary. A server lifetime lock protects the data
 - `internal/server`: scanning, finalization, REST, SSE and scheduling.
 - `internal/worker`: outbound client and execution lifecycle.
 - `web`: Svelte 5, TypeScript, Tailwind CSS and Vite; Go embed entry point.
-- `docs`: operator-facing design and delivery roadmap.
+- `docs`: deployment, operations, architecture, API, qualification record and delivery roadmap.

@@ -38,6 +38,6 @@ For browser work, run `bash scripts/smoke-compose.sh --interactive` instead. Por
 
 ## Review and release
 
-Describe the behavior change, commands run, skipped coverage, migration or rollback implications and any remaining risks. Update the [API](docs/api.md) for wire changes and the [README](README.md) for operator-visible changes. Keep deployment-specific information out of patches and issue reports.
+Describe the behavior change, commands run, skipped coverage, migration or rollback implications and any remaining risks. Update the [API](docs/api.md) for wire changes, the [deployment](docs/deployment.md) or [operations](docs/operations.md) docs for operator-visible behavior, and [README](README.md) only when overview or quick-start content changes. Keep deployment-specific information out of patches and issue reports.
 
-The [image workflow](.github/workflows/images.yml) tests both native architectures. A successful build is not a deployment approval. See [publishing](README.md#publish-images) for the paired-image release process and the [roadmap](docs/roadmap.md) for operational gates.
+The [image workflow](.github/workflows/images.yml) tests both native architectures. A successful build is not a deployment approval. See [publishing](docs/deployment.md#publish-images) for the paired-image release process, [qualification](docs/qualification.md) for the verified release record, and the [roadmap](docs/roadmap.md) for delivery and library-expansion gates.
