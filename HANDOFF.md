@@ -1,6 +1,6 @@
 # Conduit handoff
 
-**Next decision:** obtain operator playback acceptance for the restaged five-clip sample (or explicitly accept the reduced sample count) and native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. §7 writes remain unauthorized.
+**Next decision:** obtain authorization for the two further supervised installs required to complete §7, operator playback acceptance for the restaged sample (or explicit acceptance of the reduced sample count), and native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. Writes remain disabled until a new explicit window.
 
 ## Current candidate (`00d2e7e8…`, published)
 
@@ -28,8 +28,9 @@ Verified locally on Linux/amd64 with Go 1.26, FFmpeg and CGO enabled:
 Requalified on the published `00d2e7e…` digest pair in an isolated two-host environment:
 - §4 requalification passed: fresh generated fixtures; transport/auth and header replacement; marker failures with persisted holds/resume; scan/analysis/queued batch overlap; copy/mix validation; compare/frames/HEAD/range/throttled download/aborted retry; upload regression tests; credential issue/rotate/revoke fencing and reconnect; clean server restart persistence; reviewed writable install and restore with independent hash/metadata verification; stopped-state recovery copy; and capacity refusal with default safety restored. Fixture provisioning initially exposed an mtime mismatch from non-preserving per-host copies; POSIX tar preserving nanoseconds fixed it and retries passed. §4 resources were removed afterward.
 - §6 restaging passed on a fresh empty read-only instance with fresh credentials/DB/staging/cache: library baseline metadata/full SHA-256 unchanged; 15/15 scanned and analyzed (13 compliant, 2 tracks-classified); approved five-clip manual copy-only batch all succeeded (no failures/cancellations). The two defect classes are fixed: attachment-heavy clip and HDMV PGS clip both finalized `verified`; two HDR-warning clips remain conservatively `ineligible` with explicit warnings. Three pending replacements remain; replacement disabled; zero changes/reservations; both `/media` mounts read-only; staged hashes match reports; incoming only marker, validating/rejected empty, worker cache empty. The read-only instance is left running for operator review.
+- §7 first canary passed on the real library: single-file `tv-720p-stereo.mkv` install and restore completed on the published digest pair with worker stopped/read-only, fresh verified SQLite backup and independent original copy retained. Review confirmed paired downloads, identical streams, full decode, audible audio and subtitle preservation; install committed with live output hash, original backup hash and preserved mode/owner/mtime; restore committed back to the exact original hash/metadata; retained `.conduit-swap-1` holds the staged output. Source SELinux user label was a prerequisite: with explicit authorization only the canary was relabeled `system_u:object_r:container_file_t:s0` for the window, then restored to its original `unconfined_u:object_r:container_file_t:s0` and xattrs verified identical. Writes were disabled again; server/worker `/media` read-only, replacement disabled, no holds, 15 originals match baseline hashes/metadata, changes total 2, pending replacements 2.
 
-Not rerun on this candidate commit: full real-browser acceptance, full-title playback/track/HDR acceptance on the restaged five clips, and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
+Not rerun on this candidate commit: full real-browser acceptance, full-title operator playback/track/HDR acceptance on the restaged five clips (automated decode/track/audio/subtitle checks passed for the canary), and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
 ## Prior verified checkpoint (`ff1d7d24…`)
 
@@ -41,10 +42,11 @@ Not rerun on this candidate commit: full real-browser acceptance, full-title pla
 
 ## Boundaries and next gates
 
-1. Obtain operator full-title playback/track/HDR/time acceptance for the five restaged clips, and explicit operator acceptance of the reduced sample count (5 of 15, below the 20-title threshold) before any writable qualification.
-2. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host; CI native arm64 build/smoke passed pre-publication only.
-3. Full browser acceptance on the new build (client deadline virtual time, playback/seek/download paths, media failure paths and writable install/restore) remains to be rerun.
-4. §7 writes remain unauthorized and require explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement. No automatic scans, automatic workflows or automatic purge are authorized.
+1. Obtain authorization for two further supervised installs on distinct accepted files/coverage classes to complete §7; writes remain disabled until a new explicit window.
+2. Obtain operator full-title playback/track/HDR/time acceptance for the five restaged clips, and explicit operator acceptance of the reduced sample count (5 of 15, below the 20-title threshold).
+3. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host; CI native arm64 build/smoke passed pre-publication only.
+4. Full browser acceptance on the new build (client deadline virtual time, playback/seek/download paths, media failure paths and writable install/restore) remains to be rerun.
+5. No automatic scans, automatic workflows or automatic purge are authorized. Any later write requires explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement.
 
 ## Regression worth preserving
 
