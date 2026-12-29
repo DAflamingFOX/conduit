@@ -1,6 +1,6 @@
 # Conduit handoff
 
-**Next decision:** authorize two-host requalification and §6 restaging on the published candidate revision `00d2e7e8371b2e7f7db25a9ca634702988d75557`, plus native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. §7 writes remain unauthorized.
+**Next decision:** obtain operator playback acceptance for the restaged five-clip sample (or explicitly accept the reduced sample count) and native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. §7 writes remain unauthorized.
 
 ## Current candidate (`00d2e7e8…`, published)
 
@@ -25,7 +25,11 @@ Verified locally on Linux/amd64 with Go 1.26, FFmpeg and CGO enabled:
 - Local packaged lanes passed on new local images `conduit-server:local` (`fb35ab372548…`) and `conduit-worker:local` (`0703a7537027…`): default smoke build/run, prebuilt `--interactive`, prebuilt `--interactive-writable`, and prebuilt `--upgrade` using the schema-6 rehearsal pair and matching previous Compose file. Each lane passed its server/report/restart/compare assertions and cleaned up its containers, networks and private fixture.
 - Real-browser smoke on the new local candidate passed in managed Chromium via the single-use bootstrap URL: console connected at 1360×920 and 390×844 with no horizontal overflow, Review showed 5 pending with replacement disabled, History showed 5 successes, and post-logout reload returned 401 with private UI removed. Full browser acceptance (client deadline virtual time, playback/seek/download flows, media failure paths and writable install/restore) was not rerun.
 
-Not rerun on this candidate commit: full real-browser acceptance, distributed two-host rehearsal and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
+Requalified on the published `00d2e7e…` digest pair in an isolated two-host environment:
+- §4 requalification passed: fresh generated fixtures; transport/auth and header replacement; marker failures with persisted holds/resume; scan/analysis/queued batch overlap; copy/mix validation; compare/frames/HEAD/range/throttled download/aborted retry; upload regression tests; credential issue/rotate/revoke fencing and reconnect; clean server restart persistence; reviewed writable install and restore with independent hash/metadata verification; stopped-state recovery copy; and capacity refusal with default safety restored. Fixture provisioning initially exposed an mtime mismatch from non-preserving per-host copies; POSIX tar preserving nanoseconds fixed it and retries passed. §4 resources were removed afterward.
+- §6 restaging passed on a fresh empty read-only instance with fresh credentials/DB/staging/cache: library baseline metadata/full SHA-256 unchanged; 15/15 scanned and analyzed (13 compliant, 2 tracks-classified); approved five-clip manual copy-only batch all succeeded (no failures/cancellations). The two defect classes are fixed: attachment-heavy clip and HDMV PGS clip both finalized `verified`; two HDR-warning clips remain conservatively `ineligible` with explicit warnings. Three pending replacements remain; replacement disabled; zero changes/reservations; both `/media` mounts read-only; staged hashes match reports; incoming only marker, validating/rejected empty, worker cache empty. The read-only instance is left running for operator review.
+
+Not rerun on this candidate commit: full real-browser acceptance, full-title playback/track/HDR acceptance on the restaged five clips, and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
 ## Prior verified checkpoint (`ff1d7d24…`)
 
@@ -37,7 +41,7 @@ Not rerun on this candidate commit: full real-browser acceptance, distributed tw
 
 ## Boundaries and next gates
 
-1. Authorize two-host requalification on the published `00d2e7e…` digest pair and §6 restaging of the real-library sample while both roles remain read-only and replacement stays disabled; do not carry `ff1d7d24…` evidence across the changed build.
+1. Obtain operator full-title playback/track/HDR/time acceptance for the five restaged clips, and explicit operator acceptance of the reduced sample count (5 of 15, below the 20-title threshold) before any writable qualification.
 2. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host; CI native arm64 build/smoke passed pre-publication only.
 3. Full browser acceptance on the new build (client deadline virtual time, playback/seek/download paths, media failure paths and writable install/restore) remains to be rerun.
 4. §7 writes remain unauthorized and require explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement. No automatic scans, automatic workflows or automatic purge are authorized.
