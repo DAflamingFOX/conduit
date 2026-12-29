@@ -128,6 +128,22 @@ func TestIndependentLanguageFilters(t *testing.T) {
 	selectedTracks(t, m, c, "0:1", "0:2", "0:3", "0:4", "0:5", "0:6")
 }
 
+func TestSubtitleLanguageVersusQualifiers(t *testing.T) {
+	c := selectionSettings()
+	c.SubtitleMode, c.SubtitleLanguages, c.KeepUnknownSubtitles = "languages", "nl", true
+	m := media{Streams: []stream{
+		selectionSubtitle(1, "ass", "es", "Latin American"),
+		selectionSubtitle(2, "ass", "pt", "Português [SDH]"),
+		selectionSubtitle(3, "ass", "es", "Español - Latin America (SDH)"),
+		selectionSubtitle(4, "ass", "fr", "CC"),
+		selectionSubtitle(5, "ass", "es", "Dutch (SDH)"),
+		selectionSubtitle(6, "ass", "und", "Latin-American"),
+		selectionSubtitle(7, "ass", "pt", "Latin"),
+		selectionSubtitle(8, "ass", "nl", "SDH"),
+	}}
+	selectedTracks(t, m, c, "0:5", "0:6", "0:7", "0:8")
+}
+
 func TestMixEveryNonStereoOriginal(t *testing.T) {
 	m := media{Streams: []stream{
 		selectionAudio(1, 6, "fr", "Main"), selectionSubtitle(2, "mov_text", "fr", "Captions"),

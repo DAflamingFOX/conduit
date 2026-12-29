@@ -144,6 +144,11 @@ var titleLanguages = sync.OnceValue(func() map[string]string {
 	return names
 })
 
+// Strip presentation and region qualifiers before looking for language
+// conflicts. SDH, for example, is both a caption label and an ISO code;
+// Latin in a regional adjective is not a claim about the spoken language.
+var titleQualifiers = regexp.MustCompile(`\b(?:sdh|cc|hoh|closed captions?|latin[ -]+american?)\b`)
+
 func uncertainLanguage(s *stream, code string) bool {
 	if code == "" {
 		return true
@@ -152,7 +157,11 @@ func uncertainLanguage(s *stream, code string) bool {
 		if !strings.EqualFold(key, "title") && !strings.EqualFold(key, "handler_name") {
 			continue
 		}
-		for word := range strings.FieldsFuncSeq(strings.ToLower(title), func(r rune) bool {
+		label := strings.ToLower(title)
+		if titleQualifiers.MatchString(label) {
+			label = titleQualifiers.ReplaceAllString(label, " ")
+		}
+		for word := range strings.FieldsFuncSeq(label, func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsMark(r)
 		}) {
 			switch word {
