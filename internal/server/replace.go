@@ -42,11 +42,55 @@ func (s *Server) changeReady(action string, bytes int64) error {
 	return nil
 }
 
+func (s *Server) previewInstall(ctx context.Context, id int64, handle string) (store.Review, error) {
+	report, digest, err := s.checkComparison(ctx, id, handle, false)
+	if err != nil {
+		return store.Review{}, err
+	}
+	if !s.comparisons.begin(id) {
+		return store.Review{}, store.ErrConflict
+	}
+	defer s.comparisons.end(id)
+	item, err := s.db.PreviewChange("install", id)
+	if err != nil {
+		return store.Review{}, err
+	}
+	if item.Blocked != "" || item.ReportHash != report {
+		return store.Review{}, fmt.Errorf("%w: replacement blocked or comparison stale", store.ErrConflict)
+	}
+	if err := s.changeReady("install", item.ReservedBytes); err != nil {
+		return store.Review{}, err
+	}
+	if item.AfterBytes == item.BeforeBytes {
+		return store.Review{}, fmt.Errorf("%w: %s", store.ErrConflict, equalSizeBlocker)
+	}
+	budget, err := s.db.InstallBudget(s.mediaHealth.Snapshot())
+	if err != nil {
+		slog.Error("install budget unavailable", "error", err)
+		return store.Review{}, fmt.Errorf("%w: %s", store.ErrConflict, budgetUnavailableBlocker)
+	}
+	if err := budget.Check(item.ReservedBytes); err != nil {
+		return store.Review{}, err
+	}
+	if err := s.checkChange(ctx, &item); err != nil {
+		return store.Review{}, fmt.Errorf("%w: file, permissions or digest changed", store.ErrConflict)
+	}
+	// Hashing both files may outlive the comparison. Consume it only after
+	// checking the pinned identities and snapshot again.
+	if _, _, err := s.checkComparison(ctx, id, handle, true); err != nil {
+		return store.Review{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return store.Review{}, err
+	}
+	return s.db.SaveInstallReview(actor(ctx), item, digest, s.mediaHealth.Snapshot())
+}
+
 func (s *Server) previewChanges(ctx context.Context, user, action string, ids []int64) (store.Review, error) {
 	if user == "" {
 		return store.Review{}, errDisabled
 	}
-	if len(ids) < 1 || len(ids) > 100 || !slices.Contains([]string{"install", "restore", "purge", "retire"}, action) {
+	if len(ids) < 1 || len(ids) > 100 || !slices.Contains([]string{"restore", "purge", "retire"}, action) {
 		return store.Review{}, store.ErrInvalid
 	}
 	seen := map[int64]bool{}

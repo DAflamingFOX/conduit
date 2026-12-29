@@ -3,6 +3,7 @@ package processors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"conduit/internal/engine"
 )
 
 func similarityClip(t *testing.T, filter string) *os.File {
@@ -43,7 +46,11 @@ func TestVideoSimilarity(t *testing.T) {
 	// bit depth in the candidate. Neither should change frame alignment.
 	source := similarityClip(t, `setpts=N+3*gte(N\,6)`)
 	identical := similarityClip(t, "format=yuv420p10le")
-	same, err := videoSimilarity(t.Context(), source, identical, 1.25, nil, false)
+	var clean frameLog
+	same, err := videoSimilarity(engine.WithFrameCollector(t.Context(), &clean), source, identical, 1.25, nil, false)
+	if len(clean) != 0 || same.review.Count != 0 || same.review.Worst != (engine.Frame{Score: 1}) {
+		t.Fatalf("unexpected perfect-match evidence: %+v, %v", same.review, clean)
+	}
 	if err != nil || same.Mean != 1 || same.Worst != 1 || same.P01 != 1 || same.Frames != 12 || same.Scene != nil {
 		t.Fatalf("identical video: %+v, %v", same, err)
 	}
@@ -56,9 +63,64 @@ func TestVideoSimilarity(t *testing.T) {
 	// A damaged final frame should affect the worst score and exactly one
 	// term of the average, even when the entire prefix is identical.
 	damaged := similarityClip(t, `negate=enable=eq(n\,11),format=yuv420p10le`)
-	different, err := videoSimilarity(t.Context(), source, damaged, 1.25, nil, false)
-	if err != nil || different.Frames != 12 || different.Worst >= 0.7 || math.Abs(different.Mean-(11+different.Worst)/12) > 1e-6 {
-		t.Fatalf("damaged final frame: %+v, %v", different, err)
+	for _, scenes := range []bool{false, true} {
+		var dips frameLog
+		different, err := videoSimilarity(engine.WithFrameCollector(t.Context(), &dips), source, damaged, 1.25, nil, scenes)
+		if err != nil || different.Frames != 12 || different.Worst >= 0.7 || math.Abs(different.Mean-(11+different.Worst)/12) > 1e-6 {
+			t.Fatalf("damaged final frame: %+v, %v", different, err)
+		}
+		if len(dips) != 1 || dips[0] != different.review.Worst || dips[0].Ordinal != 11 || math.Abs(dips[0].Time-14.0/12) > .001 {
+			t.Fatalf("scenes=%v: wrong VFR evidence %+v, %+v", scenes, dips, different.review)
+		}
+	}
+}
+
+type frameLog []engine.Frame
+
+func (l *frameLog) Add(f engine.Frame) error {
+	*l = append(*l, f)
+	return nil
+}
+
+func (l *frameLog) Digest() string { return "test" }
+
+func TestSSIMTimedEvidence(t *testing.T) {
+	var input strings.Builder
+	for i, stamp := range []int64{0, 150000, 6000123456, 6000123600} {
+		fmt.Fprintf(&input, "frame:%d pts:%d pts_time:%g\nsource=1\n", i, stamp, float64(stamp)/1e6)
+	}
+	for i, score := range []string{"0.7999999", "0.80", "0.7999999", "0.79999999"} {
+		fmt.Fprintf(&input, "frame:%d pts:%d pts_time:%d\ncandidate=1\nframe:%d pts:%d pts_time:%d\nlavfi.ssim.All=%s\n", i, i, i, i, i, i, score)
+	}
+	var dips frameLog
+	stats := ssimStats{collector: &dips}
+	if err := stats.read(strings.NewReader(input.String()), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := stats.result()
+	if err != nil || got.review.Count != 3 || len(dips) != 3 ||
+		got.review.Worst != (engine.Frame{Score: .7999999}) || dips[0] != got.review.Worst ||
+		dips[1] != (engine.Frame{Ordinal: 2, Time: 6000.123456, Score: .7999999}) ||
+		dips[2] != (engine.Frame{Ordinal: 3, Time: 6000.123600, Score: .79999999}) {
+		t.Fatalf("evidence %+v, %+v: %v", got.review, dips, err)
+	}
+}
+
+func TestSSIMAlignmentWindowWithoutScenes(t *testing.T) {
+	var stats ssimStats
+	var input strings.Builder
+	for i := range len(stats.pending) + 1 {
+		fmt.Fprintf(&input, "frame:%d pts:%d pts_time:0\nsource=1\n", i, i)
+	}
+	if err := stats.read(strings.NewReader(input.String()), 1, nil); !errors.Is(err, errFrameMismatch) {
+		t.Fatalf("overwrote unmatched source timestamps: %v", err)
+	}
+}
+
+func TestVideoPlaybackOffset(t *testing.T) {
+	first := presentation{pts: 5.25, timed: true}
+	if videoOffset(first, "5") != .25 || videoOffset(first, "-0.25") != 5.5 {
+		t.Fatal("expected offsets relative to individual file origins")
 	}
 }
 
@@ -74,7 +136,7 @@ func TestVideoSimilarityRejectsPartialMatch(t *testing.T) {
 }
 
 func TestSSIMNearestRank(t *testing.T) {
-	stats := ssimStats{source: 100, candidate: 100, worst: 1}
+	stats := ssimStats{source: 100, candidate: 100}
 	stats.add(-0.12341)
 	stats.add(0.91239)
 	for range 98 {

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import {
     AlertCircle, CircleCheck, FolderClosed, History as HistoryIcon, LayoutDashboard, ListOrdered,
-    LoaderCircle, Menu, Network, ScanSearch, Server, Settings2, Workflow as WorkflowIcon, X,
+    LoaderCircle, Menu, Network, ScanSearch, Server, Settings2, SplitSquareHorizontal, Workflow as WorkflowIcon, X,
   } from '@lucide/svelte'
   import { action, api, app, connect, refresh } from './api.svelte'
   import mark from './conduit.svg'
@@ -14,6 +14,7 @@
   import Workers from './Workers.svelte'
   import Workflows from './Workflows.svelte'
   import History from './History.svelte'
+  import Replacements from './Replacements.svelte'
   import Settings from './Settings.svelte'
   import Safety from './Safety.svelte'
 
@@ -24,6 +25,7 @@
     { path: 'queue', name: 'Queue', icon: ListOrdered },
     { path: 'workers', name: 'Workers', icon: Server },
     { path: 'workflows', name: 'Workflows', icon: WorkflowIcon },
+    { path: 'review', name: 'Review', icon: SplitSquareHorizontal },
     { path: 'history', name: 'History', icon: HistoryIcon },
     { path: 'settings', name: 'Settings', icon: Settings2 },
   ]
@@ -84,6 +86,8 @@
           <item.icon size={19} strokeWidth={1.8} />{item.name}
           {#if item.path === 'queue' && app.data?.jobs.length}
             <span class="ml-auto rounded-md bg-white/10 px-2 py-0.5 text-xs">{app.data.jobs.length}</span>
+          {:else if item.path === 'review' && app.data}
+            <span class="ml-auto rounded-md bg-white/10 px-2 py-0.5 text-xs">{app.data.pendingReplacements}</span>
           {/if}
         </a>
       {/each}
@@ -145,6 +149,7 @@
       {:else if page.path === 'queue'}<Queue {data} />
       {:else if page.path === 'workers'}<Workers {data} />
       {:else if page.path === 'workflows'}<Workflows {data} {section} />
+      {:else if page.path === 'review'}<Replacements {data} {section} />
       {:else if page.path === 'history'}
         {#key section}<History {data} {section} />{/key}
       {:else if page.path === 'settings'}

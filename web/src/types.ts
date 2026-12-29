@@ -187,15 +187,68 @@ export interface Job {
   artifacts: Artifact[]
 }
 
+export interface Replacement {
+  artifactId: number
+  jobId: number
+  path: string
+  workflow: string
+  version: number
+  beforeBytes: number
+  afterBytes: number
+  finished: number
+  blocked: string
+}
+
+export interface Frame {
+  ordinal: number
+  time: number
+  score: number
+}
+
+export interface Comparison {
+  path: string
+  handle: string
+  expires: number
+  blocked: string
+  findings: Finding[]
+  quality: { copied: boolean; mean: number; worst: Frame; count: number }
+  sourceOffset: number
+  resultOffset: number
+}
+
+export interface StreamLabel {
+  index: number
+  codec: string
+  language?: string
+  title?: string
+  channels?: number
+  layout?: string
+  flags?: string[]
+  width?: number
+  height?: number
+  pixelFormat?: string
+  hdr?: string
+}
+
 export interface Finding {
   step: string
   kind: 'plan' | 'trial' | 'streams' | 'picture' | 'timing' | 'decode' | 'quality' | 'size' | 'hdr' | 'fallback' | 'integrity'
   status: 'pass' | 'fail' | 'warning' | 'skipped' | 'notRun'
   reason: string
   data?: {
+    copied?: boolean
+    mean?: number
+    worst?: Frame
+    count?: number
+    beforeChapters?: number
+    afterChapters?: number
+    beforeBytes?: number
+    afterBytes?: number
     tracks?: {
       index: number
       outputIndex?: number
+      before?: StreamLabel
+      after?: StreamLabel
       kind: string
       action: 'copy' | 'encode' | 'drop' | 'mix' | 'convert'
       beforeBytes?: number
@@ -242,6 +295,7 @@ export interface Settings {
 }
 
 export interface Snapshot {
+  pendingReplacements: number
   changeRevision: number
   attentionCount: number
   holds: SafetyEvent[]

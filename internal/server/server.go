@@ -42,6 +42,7 @@ type Server struct {
 	cancel                   context.CancelFunc
 	wg                       sync.WaitGroup
 	events                   events
+	comparisons              comparisonSessions
 	// Scans may run in parallel, but never index a half-promoted revision.
 	indexMu         sync.RWMutex
 	purgeMu         sync.Mutex

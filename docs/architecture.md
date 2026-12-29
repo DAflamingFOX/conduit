@@ -21,6 +21,10 @@ Media settings are configuration, not intermediate encodes. A mux starts from th
 
 ## Storage and change control
 
+The review inbox selects successful, independently checked, unconsumed replacement artifacts against the current index and workflow version. Its count does not load reports. Validation records the measured stream mapping and pairs SSIM scores with source presentation times before frame retiming. The bounded findings bind a digest of ordered low-frame pages, published with the fenced completion. Missing or inconsistent pages block installation. Eligible pre-upgrade pairs can acquire supplemental evidence after fresh validation without rewriting historical reports.
+
+Comparison sessions are ephemeral and actor-bound. The server hashes both files on open, rechecks the snapshot and pinned file identities on seeks, and serves original bytes from checked descriptors. Only an attested comparison can issue a single-file install review. Migration 007 invalidates prior unconsumed install approvals, not journal recovery. No review is needed for workers to claim new jobs.
+
 Health monitors check root identity, capacity and configured volume markers. Stale measurements prevent admission. Claims account for active reservations, shared pools and free-space floors. Terminal attempt transitions release reservations. Worker and workflow-version trips persist independently of operator pauses and server drain.
 
 An installation requires a direct full-file render, server policy approval and explicit review. A single-use review binds an actor, action, ordered selection and observed evidence. The server journals intent before preparing a sibling file, verifies content and metadata and uses atomic exchange to retain the original. It verifies the installed file against the original before committing the new index and managed digest. Restore exchanges the verified pair back. Retiring staged output and purging expired backups are distinct from installation and never alter historical validation evidence.

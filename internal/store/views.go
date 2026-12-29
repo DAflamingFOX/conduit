@@ -95,19 +95,20 @@ type Stats struct {
 }
 
 type State struct {
-	ChangeRevision   int64             `json:"changeRevision"`
-	AttentionCount   int               `json:"attentionCount"`
-	AnalysisRevision int64             `json:"analysisRevision"`
-	SafetyRevision   int64             `json:"safetyRevision"`
-	Safety           SafetySettings    `json:"safety"`
-	Holds            []SafetyEvent     `json:"holds"`
-	Libraries        []Library         `json:"libraries"`
-	Workflows        []engine.Workflow `json:"workflows"`
-	Workers          []Worker          `json:"workers"`
-	Jobs             []Job             `json:"jobs"`
-	Recent           []Job             `json:"recent"`
-	Settings         Settings          `json:"settings"`
-	Stats            Stats             `json:"stats"`
+	PendingReplacements int               `json:"pendingReplacements"`
+	ChangeRevision      int64             `json:"changeRevision"`
+	AttentionCount      int               `json:"attentionCount"`
+	AnalysisRevision    int64             `json:"analysisRevision"`
+	SafetyRevision      int64             `json:"safetyRevision"`
+	Safety              SafetySettings    `json:"safety"`
+	Holds               []SafetyEvent     `json:"holds"`
+	Libraries           []Library         `json:"libraries"`
+	Workflows           []engine.Workflow `json:"workflows"`
+	Workers             []Worker          `json:"workers"`
+	Jobs                []Job             `json:"jobs"`
+	Recent              []Job             `json:"recent"`
+	Settings            Settings          `json:"settings"`
+	Stats               Stats             `json:"stats"`
 }
 
 type Page[T any] struct {
@@ -128,6 +129,9 @@ func (s *Store) SetSettings(settings Settings) error {
 }
 
 func (s *Store) State() (v State, err error) {
+	if err = s.db.QueryRow(`SELECT count(*)` + pendingFrom).Scan(&v.PendingReplacements); err != nil {
+		return
+	}
 	if v.Libraries, err = s.Libraries(); err != nil {
 		return
 	}

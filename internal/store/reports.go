@@ -11,6 +11,7 @@ import (
 type FinishEvidence struct {
 	Server      []engine.Finding
 	Checks      map[string]ArtifactCheck
+	Frames      map[string]*FramePages
 	FailureKind string
 	Sampled     bool
 }
@@ -31,7 +32,8 @@ type evidenceJSON struct {
 
 type storedCheck struct {
 	ArtifactCheck
-	raw string
+	raw    string
+	review *preparedEvidence
 }
 
 type preparedReports struct {
@@ -91,7 +93,14 @@ func prepareReports(r protocol.Report, e FinishEvidence) (preparedReports, error
 		} else {
 			summary = string(raw)
 		}
-		p.checks[step] = storedCheck{check, summary}
+		var review *preparedEvidence
+		if frames := e.Frames[step]; frames != nil && !overflow && len(raw) <= maxOutputReport && r.Error == "" {
+			review, err = prepareEvidence(check, summary, check.Report, frames, false)
+			if err != nil {
+				check.Decision = "ineligible"
+			}
+		}
+		p.checks[step] = storedCheck{check, summary, review}
 	}
 	return p, nil
 }

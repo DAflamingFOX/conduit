@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"conduit/internal/engine"
 )
@@ -127,15 +128,81 @@ func validateVisual(t engine.Task, src, dst *stream, copied, mp4Default bool) er
 	return nil
 }
 
+// Only copy bounded display values from the probes. Policy and validation
+// always operate on the unabridged metadata.
+func displayLabel(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := limit - len("…")
+	for !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + "…"
+}
+
+type streamLabel struct {
+	Index       int      `json:"index"`
+	Codec       string   `json:"codec"`
+	Language    string   `json:"language,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Channels    int      `json:"channels,omitempty"`
+	Layout      string   `json:"layout,omitempty"`
+	Flags       []string `json:"flags,omitempty"`
+	Width       int      `json:"width,omitempty"`
+	Height      int      `json:"height,omitempty"`
+	PixelFormat string   `json:"pixelFormat,omitempty"`
+	HDR         string   `json:"hdr,omitempty"`
+}
+
+func measuredLabel(s *stream) streamLabel {
+	label := streamLabel{
+		Index: s.Index, Codec: displayLabel(s.Codec, 48),
+		Language: displayLabel(trackTag(s.Tags, "language"), 32), Title: displayLabel(trackTitle(s), 160),
+		Channels: s.Channels, Layout: displayLabel(s.ChannelLayout, 64),
+	}
+	if s.Type == "video" {
+		label.Width, label.Height = s.Width, s.Height
+		label.PixelFormat, label.HDR = displayLabel(s.PixFmt, 48), dynamicRange(s)
+	}
+	d := s.Disposition
+	for _, flag := range [...]struct {
+		set  int
+		name string
+	}{
+		{d.Default, "default"}, {d.Forced, "forced"}, {d.Original, "original"}, {d.Dub, "dub"},
+		{d.Comment, "commentary"}, {d.HearingImpaired, "hearing impaired"}, {d.VisualImpaired, "visually impaired"},
+		{d.Attached, "attached picture"}, {d.Lyrics, "lyrics"}, {d.Karaoke, "karaoke"}, {d.CleanEffects, "clean effects"},
+		{d.TimedThumbnails, "timed thumbnails"}, {d.Captions, "captions"}, {d.Descriptions, "descriptions"},
+		{d.Metadata, "metadata"}, {d.Dependent, "dependent"}, {d.StillImage, "still image"},
+		{d.NonDiegetic, "non-diegetic"}, {d.Multilayer, "multilayer"},
+	} {
+		if flag.set != 0 {
+			label.Flags = append(label.Flags, flag.name)
+		}
+	}
+	return label
+}
+
+type streamMeasurement struct {
+	BeforeBytes    int64              `json:"beforeBytes"`
+	AfterBytes     int64              `json:"afterBytes"`
+	BeforeChapters int                `json:"beforeChapters"`
+	AfterChapters  int                `json:"afterChapters"`
+	Tracks         []trackMeasurement `json:"tracks"`
+}
+
 type trackMeasurement struct {
-	Index       int    `json:"index"`
-	OutputIndex *int   `json:"outputIndex,omitempty"`
-	Kind        string `json:"kind"`
-	Action      string `json:"action"`
-	Reason      string `json:"reason"`
-	BeforeBytes *int64 `json:"beforeBytes,omitempty"`
-	AfterBytes  *int64 `json:"afterBytes,omitempty"`
-	Cues        *int   `json:"cues,omitempty"`
+	Index       int          `json:"index"`
+	OutputIndex *int         `json:"outputIndex,omitempty"`
+	Kind        string       `json:"kind"`
+	Action      string       `json:"action"`
+	Reason      string       `json:"reason"`
+	Before      streamLabel  `json:"before"`
+	After       *streamLabel `json:"after,omitempty"`
+	BeforeBytes *int64       `json:"beforeBytes,omitempty"`
+	AfterBytes  *int64       `json:"afterBytes,omitempty"`
+	Cues        *int         `json:"cues,omitempty"`
 }
 
 func streamBytes(s *stream, packets *payload) *int64 {
@@ -150,24 +217,44 @@ func streamBytes(s *stream, packets *payload) *int64 {
 
 // Called after copiedStreams has checked the mapping and track metadata.
 // Packet data comes only from the pinned descriptors measured by Validate.
-func (p renderPlan) validateFidelity(ctx context.Context, t engine.Task, source, result media, _, _ *os.File, before, after map[int]*payload) (err error) {
-	var tracks []trackMeasurement
+func (p renderPlan) validateFidelity(ctx context.Context, t engine.Task, source, result media, in, out *os.File, before, after map[int]*payload) (err error) {
+	var report streamMeasurement
+	if t.Record != nil {
+		src, err := in.Stat()
+		if err != nil {
+			return err
+		}
+		dst, err := out.Stat()
+		if err != nil {
+			return err
+		}
+		report.BeforeBytes, report.AfterBytes = src.Size(), dst.Size()
+		report.BeforeChapters, report.AfterChapters = len(source.Chapters), len(result.Chapters)
+		report.Tracks = make([]trackMeasurement, 0, max(len(source.Streams), len(result.Streams)))
+	}
 	defer func() {
 		status, reason := "pass", "Stream selection and metadata"
 		if err != nil {
 			status, reason = "fail", err.Error()
 		}
-		t.Find("streams", status, reason, map[string]any{"tracks": tracks})
+		t.Find("streams", status, reason, report)
 	}()
 	kept := make(map[int]bool)
 	add := func(src, dst *stream, action, reason string) *trackMeasurement {
-		x := trackMeasurement{Index: src.Index, Kind: src.Type, Action: action, Reason: reason, BeforeBytes: streamBytes(src, before[src.Index])}
 		if dst != nil {
 			kept[src.Index] = true
-			x.OutputIndex, x.AfterBytes = &dst.Index, streamBytes(dst, after[dst.Index])
 		}
-		tracks = append(tracks, x)
-		return &tracks[len(tracks)-1]
+		if t.Record == nil {
+			return nil
+		}
+		x := trackMeasurement{Index: src.Index, Kind: src.Type, Action: action, Reason: reason,
+			Before: measuredLabel(src), BeforeBytes: streamBytes(src, before[src.Index])}
+		if dst != nil {
+			label := measuredLabel(dst)
+			x.After, x.OutputIndex, x.AfterBytes = &label, &dst.Index, streamBytes(dst, after[dst.Index])
+		}
+		report.Tracks = append(report.Tracks, x)
+		return &report.Tracks[len(report.Tracks)-1]
 	}
 	primary := result.video()
 	a, b := before[p.primary.Index], after[primary.Index]
@@ -205,7 +292,9 @@ func (p renderPlan) validateFidelity(ctx context.Context, t engine.Task, source,
 			if err != nil {
 				return fmt.Errorf("stream %d after %d cues: %w", dst.Index, n, err)
 			}
-			row.Cues = &n
+			if row != nil {
+				row.Cues = &n
+			}
 			if tr.codec == "copy" && src.ExtraHash != dst.ExtraHash {
 				return fmt.Errorf("subtitle header changed for stream %d", dst.Index)
 			}

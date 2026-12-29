@@ -11,6 +11,8 @@ Build in vertical slices. Each gate uses local disposable files; never test repl
 
 ## Before considering a real library
 
+- First prove the comparison gate on disposable media. Exercise automatic and manual queueing, measured track removals, low-frame seeks, local download fallback, cancellation and stale sessions. Confirm one replacement, verify the retained original by hash and restore it. A passing encode or a previous isolated trial does not authorize expanding the pilot.
+
 - Prove independent recovery, authenticate the proxy, restrict direct access and verify mount identities, capacity and health. Use a separate instance and database, read-only media mounts, manual workflows, no scheduled scans, no installation and no automatic purge.
 - After operator authorization, index and analyze first. Review all proposed drops, uncertain decisions and storage budgets. Stratify 50–100 samples (or all if fewer) by codec, dynamic range, resolution, bitrate, language, subtitle type and complexity. Check beginning, middle and end scenes. Stage 20–30 complete titles across the same groups.
 - Inspect video, seeking, sync, HDR, language switching, surround, stereo, forced subtitles and fonts in actual playback clients. Require human acceptance and no unexplained loss, failed checks, capacity trips or hash mismatches.

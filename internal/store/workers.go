@@ -239,8 +239,32 @@ func (s *Store) Finish(r protocol.Report, outputs []Artifact, evidence FinishEvi
 		if _, err := tx.Exec(`DELETE FROM rejections WHERE attempt_id=? AND state='publishing'`, attemptID); err != nil {
 			return err
 		}
+		var sourceBytes int64
+		sourceRead := false
+		readSourceBytes := func() (int64, error) {
+			if sourceRead {
+				return sourceBytes, nil
+			}
+			err := tx.QueryRow(`SELECT f.size FROM jobs j JOIN files f ON f.id=j.file_id
+				WHERE j.id=? AND j.status='succeeded' AND f.present AND f.revision=j.revision`, id).Scan(&sourceBytes)
+			if err != nil {
+				return 0, err
+			}
+			sourceRead = true
+			return sourceBytes, nil
+		}
 		for _, out := range outputs {
 			check, checked := reports.checks[out.Step]
+			if checked && check.review != nil {
+				size, err := readSourceBytes()
+				if err != nil {
+					return err
+				}
+				if check.review.beforeBytes != size || check.review.afterBytes != out.Size {
+					check.Decision = "ineligible"
+					check.review = nil
+				}
+			}
 			var artifactID int64
 			if err := tx.QueryRow(`INSERT INTO artifacts(job_id,step,path,size,replaceable) VALUES(?,?,?,?,?) RETURNING id`,
 				id, out.Step, out.Path, out.Size, out.Replaceable && (check.Decision == "verified" || check.Decision == "review")).Scan(&artifactID); err != nil {
@@ -250,6 +274,11 @@ func (s *Store) Finish(r protocol.Report, outputs []Artifact, evidence FinishEvi
 				if _, err := tx.Exec(`INSERT INTO artifact_checks(artifact_id,source_sha256,output_sha256,decision,report_json) VALUES(?,?,?,?,?)`,
 					artifactID, check.SourceSHA256, check.OutputSHA256, check.Decision, check.raw); err != nil {
 					return err
+				}
+				if check.review != nil && (check.Decision == "verified" || check.Decision == "review") {
+					if err := check.review.insert(tx, artifactID); err != nil {
+						return err
+					}
 				}
 			}
 		}

@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+
+	"conduit/internal/safefile"
 )
 
 type Finding struct {
@@ -79,12 +81,22 @@ func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta 
 // ValidateOutput checks a published file using the last non-copy transformation.
 // An intermediate copy must not let invalid content bypass a format validator.
 func (r Registry) ValidateOutput(ctx context.Context, p Plan, op Operation, source, output string, meta Metadata, record Recorder) error {
-	record = record.forStep(op.ID)
 	if info, err := os.Lstat(output); err != nil {
 		return err
 	} else if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", op.ID)
 	}
+	return r.validateOutput(ctx, p, op, source, output, meta, record)
+}
+
+// ValidatePinnedOutput rechecks a full-length render without resolving either
+// file by name again. Descriptor paths are symlinks, not upload filenames.
+func (r Registry) ValidatePinnedOutput(ctx context.Context, p Plan, op Operation, source, output *os.File, meta Metadata, record Recorder) error {
+	return r.validateOutput(ctx, p, op, safefile.Path(source), safefile.Path(output), meta, record)
+}
+
+func (r Registry) validateOutput(ctx context.Context, p Plan, op Operation, source, output string, meta Metadata, record Recorder) error {
+	record = record.forStep(op.ID)
 	for i := len(p) - 1; op.Passthrough && op.Input != "source" && i >= 0; i-- {
 		if p[i].ID == op.Input {
 			op = p[i]

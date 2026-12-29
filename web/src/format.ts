@@ -4,6 +4,7 @@ const counts = new Intl.NumberFormat()
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 export const count = (value: number) => counts.format(value)
+export const percent = (score: number) => `${Number((score * 100).toFixed(6))}%`
 export const date = (value: number) => value ? dates.format(value) : 'Never'
 export const basename = (path: string) => path.split('/').pop() || path
 export const mediaPath = (path: string) => path === '.' ? '/media' : `/media/${path}`

@@ -1,15 +1,40 @@
 package processors
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"conduit/internal/engine"
 )
+
+func recordStreams(t *testing.T, job *engine.Task) *streamMeasurement {
+	t.Helper()
+	report := new(streamMeasurement)
+	job.Record = func(f engine.Finding) {
+		if f.Kind == "streams" && f.Status == "pass" {
+			if err := json.Unmarshal(f.Data, report); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return report
+}
+
+func TestMeasuredStreamLabels(t *testing.T) {
+	v := stream{Type: "video", ColorTransfer: "smpte2084", Tags: map[string]string{"title": strings.Repeat("字幕", 500)}}
+	v.Disposition.Forced = 1
+	label := measuredLabel(&v)
+	if len(label.Title) > 160 || !utf8.ValidString(label.Title) || !strings.HasSuffix(label.Title, "…") ||
+		label.HDR != "HDR10" || len(label.Flags) != 1 || label.Flags[0] != "forced" {
+		t.Fatalf("unexpected measured label: %+v", label)
+	}
+}
 
 func TestRenderValidationShiftedCueAndAttachment(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {

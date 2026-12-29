@@ -135,6 +135,32 @@ func (s *Server) routes() http.Handler {
 		}
 		return s.db.Files(id, q, limit, offset)
 	}))
+	mux.HandleFunc("GET /api/replacements", s.admin(func(r *http.Request) (any, error) {
+		q, limit, offset, err := params(r)
+		if err != nil {
+			return nil, err
+		}
+		p, err := s.db.Replacements(q, limit, offset)
+		if err == nil && len(p.Items) > 0 {
+			ready := s.changeReady("install", 0)
+			budget, budgetErr := s.db.InstallBudget(s.mediaHealth.Snapshot())
+			if budgetErr != nil {
+				slog.Error("install budget unavailable", "error", budgetErr)
+			}
+			for i := range p.Items {
+				item := &p.Items[i]
+				if item.Blocked != "" {
+					continue
+				}
+				if ready != nil {
+					item.Blocked = ready.Error()
+					continue
+				}
+				item.Blocked = installBlocker(budget, budgetErr, item.BeforeBytes, item.AfterBytes)
+			}
+		}
+		return p, err
+	}))
 	mux.HandleFunc("GET /api/history", s.admin(func(r *http.Request) (any, error) {
 		q, limit, offset, err := params(r)
 		if err != nil {
@@ -211,6 +237,7 @@ func (s *Server) routes() http.Handler {
 		}
 		return nil, s.db.SetSettings(store.Settings{ScanInterval: v.ScanInterval, MaxAttempts: v.MaxAttempts})
 	}))
+	s.comparisonRoutes(mux)
 	s.changeRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { problem(w, store.ErrNotFound) })
 	if s.cfg.Web != nil {

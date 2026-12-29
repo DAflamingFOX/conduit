@@ -33,7 +33,9 @@ func (s *Server) complete(ctx context.Context, r protocol.Report) error {
 	if err := s.storageReady(); err != nil {
 		return err
 	}
-	evidence := store.FinishEvidence{Checks: make(map[string]store.ArtifactCheck), FailureKind: "validation"}
+	evidence := store.FinishEvidence{
+		Checks: make(map[string]store.ArtifactCheck), Frames: make(map[string]*store.FramePages), FailureKind: "validation",
+	}
 	if err = s.accept(ctx, r, x, &evidence); err == nil {
 		return nil
 	}
@@ -183,7 +185,9 @@ func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Executio
 		}
 		start := len(evidence.Server)
 		record := func(f engine.Finding) { evidence.Server = append(evidence.Server, f) }
-		if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), out, x.Source.Metadata, record); err != nil {
+		frames := &store.FramePages{}
+		validation := engine.WithFrameCollector(ctx, frames)
+		if err := s.registry.ValidateOutput(validation, plan, op, safefile.Path(source), out, x.Source.Metadata, record); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -213,6 +217,7 @@ func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Executio
 		record(engine.Finding{Step: op.ID, Kind: "integrity", Status: "pass", Reason: "Output validated and hashed"})
 		findings := evidence.Server[start:]
 		decision := artifactDecision(plan, op, findings, evidence.Sampled)
+		evidence.Frames[op.ID] = frames
 		evidence.Checks[op.ID] = store.ArtifactCheck{SourceSHA256: sourceHash, OutputSHA256: hash, Decision: decision, Report: findings}
 		outputs = append(outputs, store.Artifact{Step: op.ID, Path: path.Join(result, name), Size: opened.Size(), Replaceable: op.Replaceable && strings.EqualFold(op.Extension, path.Ext(x.Source.Path))})
 	}

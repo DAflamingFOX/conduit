@@ -33,6 +33,23 @@ func (s *Server) changeRoutes(mux *http.ServeMux) {
 			return fn(r)
 		}))
 	}
+	register("POST /api/replacements/{id}/preview", func(r *http.Request) (any, error) {
+		id, err := resourceID(r)
+		if err != nil {
+			return nil, err
+		}
+		var v struct {
+			Handle   string
+			Attested bool
+		}
+		if err := decode(r, &v); err != nil {
+			return nil, err
+		}
+		if !v.Attested || v.Handle == "" {
+			return nil, store.ErrInvalid
+		}
+		return s.previewInstall(r.Context(), id, v.Handle)
+	})
 	register("POST /api/changes/preview", func(r *http.Request) (any, error) {
 		var v struct {
 			Action      string

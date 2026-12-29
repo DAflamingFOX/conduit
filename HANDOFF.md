@@ -1,8 +1,18 @@
 # Conduit handoff
 
-**Next decision:** obtain explicit operator approval for a separate, read-only library pilot. The isolated technical trial passed. No real library has been indexed or processed as part of this work, and no production cutover or playback acceptance has been performed.
+**Next decision:** authorize a commit/PR for the reviewed working tree, then separately authorize publication of the exact digest pair. No commit, PR, push, tag, publication, deployment or real-library access has been performed from this uncommitted tree. Migration 007 adds review evidence and rejects old unused install tokens.
 
-## Last verified checkpoint
+## Release-gap implementation and packaged rehearsal
+
+Uncommitted working tree on `main` at `b939765401533b9f5ada86fa2b7bdb5032260f77` (prior comparison gate plus evidence integrity binding, write blockers, playback/expiry guards, restart-recovery tests and extended smoke modes). Local integrated gates passed with Go 1.26.12, FFmpeg and Chromium 159 on linux/amd64:
+
+- `make check test build` and full `go test -race -count=1 -v ./...` passed with no skipped tests; focused race command in the plan passed; `bash -n scripts/smoke-compose.sh` passed.
+- Disposable Compose default lane, prebuilt interactive read-only and writable lanes, and schema-6→7 upgrade/rollback lane passed using locally built v6 rehearsal images from `dcdc0765e893`; exact rollback tree hashes/metadata, backup, legacy-review rejection and restored schema matched.
+- Chromium desktop (1360×920) and phone (390×844) checks passed: measured dips pagination/seek/replay/sync/buffering pause, copied-video and unsupported-video labeling, audio-only download/local-playback guidance, hash-verified downloads, real stale-file `409` teardown, comparison and final-review client deadlines via stepped virtual time, canceled preview with no mutation, single-file install and batch restore with backup hashes, rescan suppression, dropped-response ledger reconciliation, and logout during playback and an open dialog with 401s and no reconnect over the fallback interval.
+
+Recorded boundaries before publication or a real library: the local unprivileged rehearsal could not preserve SELinux `security.selinux` labels across offline copies (only labels were excluded from copy manifests; modes, owners, times, ACLs, other xattrs and hashes were verified), so a production offline backup must preserve labels as root or with equivalent tooling. Chromium 159 does not decode HEVC or AC-3; those cases were reviewed through verified download fallback and local FFmpeg decode, and the installed MKV was checked with FFprobe/FFmpeg rather than native Chromium MKV playback. Only linux/amd64 was exercised locally; native arm64 and the published digest pair remain unverified until CI and authorized §3 steps.
+
+## Prior verified image checkpoint
 
 [Revision `dcdc0765e893`](https://github.com/DAflamingFOX/conduit/commit/dcdc0765e893e4639b08c634ba6878bfc26de551) · [Native CI and paired image manifest](https://github.com/DAflamingFOX/conduit/actions/runs/52443065575)
 
@@ -17,6 +27,6 @@ The first distributed trial failed with `substituted upload`. A pre-open stat ca
 
 ## Next authorized work
 
-Until explicitly approved, limit preparation to design and disposable local tests. The first pilot should use a separate database and staging root, authenticated proxy, verified recovery and storage markers, read-only media mounts on both hosts, and manual workflows. Leave scheduling, replacement and automatic purge off. Index and analyze first; review uncertain tracks, proposed removals and capacity before requesting permission to encode.
+Step 3 requires explicit scope for the candidate commit and PR and, separately, authorization naming the reviewed commit and Docker Hub destination before a main push publishes images. Step 4 and later require separate authorization naming test hosts, isolated networks, temporary mounts, the exact digest pair, and then library paths and maintenance windows. Until then, keep changes local; do not republish or repoint an existing installation. The prior `dcdc0765e893` checkpoint remains only code/migration rehearsal evidence, not a verified current-tree release.
 
 Follow the [operator gates](docs/roadmap.md#before-considering-a-real-library) for sampling, complete-title staging, human playback acceptance and any later writable trial. Do not repoint an existing library or treat this document as permission to access one.

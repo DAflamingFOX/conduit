@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +31,12 @@ type site struct {
 	url   string
 	cfg   Config
 	cache string
+
+	srv        *httptest.Server
+	workerStop context.CancelFunc
+	workerDone chan error
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func checked(t *testing.T, err error) {
@@ -50,20 +58,51 @@ func proxyHeaders(r *http.Request) {
 	r.Header.Set("X-Conduit-User", "operator")
 }
 
+// openSite owns one server instance over cfg's existing roots. Cleanup is
+// registered against the instance itself so an explicit close before reopen
+// is idempotent and later cleanup of superseded instances is a no-op.
+func openSite(t *testing.T, cfg Config, cache string) *site {
+	t.Helper()
+	app, err := New(t.Context(), cfg)
+	checked(t, err)
+	srv := httptest.NewServer(app)
+	s := &site{T: t, app: app, url: srv.URL, cfg: cfg, cache: cache, srv: srv}
+	t.Cleanup(func() { checked(t, s.close()) })
+	return s
+}
+
 func newSite(t *testing.T, replace bool) *site {
 	t.Helper()
 	cfg := Config{MediaDir: t.TempDir(), StagingDir: t.TempDir(), ConfigDir: t.TempDir(), WorkerToken: "integration-secret", EnableReplacement: replace}
 	proxyFixture(t, &cfg)
-	app, err := New(t.Context(), cfg)
-	checked(t, err)
-	srv := httptest.NewServer(app)
-	t.Cleanup(func() { srv.Close(); checked(t, app.Close()) })
-	s := &site{T: t, app: app, url: srv.URL, cfg: cfg, cache: t.TempDir()}
-	settings, err := app.db.Safety()
+	s := openSite(t, cfg, t.TempDir())
+	settings, err := s.app.db.Safety()
 	checked(t, err)
 	settings.CacheFloorGB = 0
 	s.request("PUT", "/api/safety", settings, nil, 200)
 	return s
+}
+
+// close joins the worker before closing HTTP and the server so the same
+// filesystem roots and worker cache can be reopened cleanly.
+func (s *site) close() error {
+	s.closeOnce.Do(func() {
+		var errs []error
+		if s.workerStop != nil {
+			s.workerStop()
+			errs = append(errs, <-s.workerDone)
+			s.workerStop, s.workerDone = nil, nil
+		}
+		if s.srv != nil {
+			s.srv.Close()
+			s.srv = nil
+		}
+		if s.app != nil {
+			errs = append(errs, s.app.Close())
+		}
+		s.closeErr = errors.Join(errs...)
+	})
+	return s.closeErr
 }
 
 func (s *site) request(method, path string, body, response any, status int) []byte {
@@ -147,12 +186,15 @@ func (s *site) library(w engine.Workflow) store.File {
 
 func (s *site) startWorker() {
 	s.Helper()
+	if s.workerStop != nil {
+		s.Fatal("worker already started")
+	}
 	ctx, stop := context.WithCancel(s.Context())
 	done := make(chan error, 1)
 	go func() {
 		done <- worker.Run(ctx, worker.Config{ServerURL: s.url, ID: "worker-1", Token: s.cfg.WorkerToken, MediaDir: s.cfg.MediaDir, CacheDir: s.cache, StagingDir: s.cfg.StagingDir})
 	}()
-	s.Cleanup(func() { stop(); checked(s.T, <-done) })
+	s.workerStop, s.workerDone = stop, done
 }
 
 func TestScanAndDistributedWorkflow(t *testing.T) {

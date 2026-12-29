@@ -81,6 +81,7 @@ func loadChange(r reader, id, reservation int64) (changeSnapshot, error) {
 	// Bind even a same-revision rescan and the exact validated input, output
 	// path, graph and report. No mutable client fields enter this fingerprint.
 	h := sha256.New()
+	fmt.Fprintf(h, "%d\x00%d\x00", v.JobID, v.AttemptID)
 	fmt.Fprintf(h, "%d\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", generation, v.Current.Revision, live, meta, definition, v.Artifact.Path, v.Artifact.Step, v.Check.Decision, report)
 	v.reportHash = fmt.Sprintf("%x", h.Sum(nil))
 	install, err := scanChange(r.QueryRow(`SELECT `+changeColumns+` FROM file_changes WHERE artifact_id=? AND action='install' AND phase='committed'`, id))
@@ -99,6 +100,30 @@ func (s *Store) ChangeSource(artifactID int64) (ChangeSource, error) {
 
 func (s *Store) PreviewChange(action string, artifactID int64) (ChangeItem, error) {
 	return previewChange(s.db, action, artifactID, 0, s.millis())
+}
+
+func removedStreams(check ArtifactCheck) ([]int, error) {
+	removed := []int{}
+	for _, f := range check.Report {
+		if f.Kind != "streams" || f.Status != "pass" || len(f.Data) == 0 {
+			continue
+		}
+		var data struct {
+			Tracks []struct {
+				Index  int
+				Action string
+			}
+		}
+		if err := json.Unmarshal(f.Data, &data); err != nil {
+			return nil, err
+		}
+		for _, track := range data.Tracks {
+			if track.Action == "drop" {
+				removed = append(removed, track.Index)
+			}
+		}
+	}
+	return removed, nil
 }
 
 func previewChange(r reader, action string, artifactID, reservation, now int64) (ChangeItem, error) {
@@ -142,22 +167,10 @@ func previewChange(r reader, action string, artifactID, reservation, now int64) 
 			if f.Status == "warning" {
 				i.Warnings = append(i.Warnings, f.Reason)
 			}
-			if f.Kind == "streams" && f.Status == "pass" && len(f.Data) > 0 {
-				var data struct {
-					Tracks []struct {
-						Index  int
-						Action string
-					}
-				}
-				if err := json.Unmarshal(f.Data, &data); err != nil {
-					return i, err
-				}
-				for _, track := range data.Tracks {
-					if track.Action == "drop" {
-						i.Removed = append(i.Removed, track.Index)
-					}
-				}
-			}
+		}
+		i.Removed, err = removedStreams(v.Check)
+		if err != nil {
+			return i, err
 		}
 		if v.Check.Decision == "review" && len(i.Warnings)+len(i.Removed) == 0 {
 			block("Review reason missing")

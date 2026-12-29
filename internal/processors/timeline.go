@@ -164,6 +164,16 @@ func (v *videoClock) compare(readers [2]*bufio.Scanner, tolerance float64) error
 	return nil
 }
 
+// Browser playback begins on the file clock; the first video frame may
+// follow an audio preroll. Container start can itself be negative.
+func videoOffset(first presentation, start string) float64 {
+	origin, err := strconv.ParseFloat(start, 64)
+	if err != nil || math.IsNaN(origin) || math.IsInf(origin, 0) {
+		origin = 0
+	}
+	return max(0, first.pts-origin)
+}
+
 func (p renderPlan) validateTimeline(ctx context.Context, t engine.Task, source, result media, in, out *os.File) error {
 	a, b := source.video(), result.video()
 	x, y := timelineTick(a.TimeBase), timelineTick(b.TimeBase)
@@ -180,6 +190,8 @@ func (p renderPlan) validateTimeline(ctx context.Context, t engine.Task, source,
 		data["frames"] = clock.frames
 		if !clock.uncertain {
 			data["maxDeltaMs"] = clock.maxDelta * 1000
+			data["sourceOffset"] = videoOffset(clock.first[0], source.Format.Start)
+			data["resultOffset"] = videoOffset(clock.first[1], result.Format.Start)
 		}
 	}
 	if err != nil {

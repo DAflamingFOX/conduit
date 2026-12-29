@@ -323,6 +323,7 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 	if p.primary.Codec == dst.Codec && samePayload(a, b) && (p.profile.Codec == "copy" || c.fallback == "copy") {
 		copies[dst.Index] = p.primary.Index
 		t.Find("integrity", "pass", "Identical primary video payload", nil)
+		recordQuality(ctx, t, engine.Quality{Copied: true})
 	} else {
 		if p.profile.Codec == "copy" {
 			return errors.New("source video was not copied")

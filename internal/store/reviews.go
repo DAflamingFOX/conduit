@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,13 +17,37 @@ import (
 )
 
 func (s *Store) SaveReview(actor string, items []ChangeItem) (Review, error) {
+	return s.saveReview(actor, items, nil)
+}
+
+// The journal persists ReportHash across reservation and the final exchange
+// check. Bind the comparison evidence as well, including any legacy backfill.
+func comparedHash(report, digest string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(report+"\x00"+digest)))
+}
+
+func (s *Store) SaveInstallReview(actor string, item ChangeItem, digest string, media safefile.Capacity) (Review, error) {
+	if item.Action != "install" || !digestValid(digest) || item.OldIdentity == "" || item.NewIdentity == "" || item.NewRevision == "" || item.MetadataJSON == "" {
+		return Review{}, ErrInvalid
+	}
+	item.ReportHash = comparedHash(item.ReportHash, digest)
+	return s.saveReview(actor, []ChangeItem{item}, &media)
+}
+
+func validReviewAction(action string, count int, compared bool) bool {
+	if compared {
+		return action == "install" && count == 1
+	}
+	return action == "restore" || action == "purge" || action == "retire"
+}
+
+func (s *Store) saveReview(actor string, items []ChangeItem, installMedia *safefile.Capacity) (Review, error) {
+	compared := installMedia != nil
 	if strings.TrimSpace(actor) == "" || len(items) == 0 || len(items) > 100 {
 		return Review{}, ErrInvalid
 	}
 	action := items[0].Action
-	switch action {
-	case "install", "restore", "purge", "retire":
-	default:
+	if !validReviewAction(action, len(items), compared) {
 		return Review{}, ErrInvalid
 	}
 	seen := make(map[int64]bool, len(items))
@@ -35,7 +60,19 @@ func (s *Store) SaveReview(actor string, items []ChangeItem) (Review, error) {
 	v := Review{ReviewID: token(), Items: items}
 	err := s.write(func(tx *sql.Tx) error {
 		now := s.millis()
-		v.Expires = now + (10 * time.Minute).Milliseconds()
+		if compared {
+			if err := checkReviewed(tx, items[0], now); err != nil {
+				return err
+			}
+			policy, err := safety(tx)
+			if err != nil {
+				return err
+			}
+			if err := checkInstallBudget(tx, policy, items, *installMedia, now); err != nil {
+				return err
+			}
+		}
+		v.Expires = s.millis() + (10 * time.Minute).Milliseconds()
 		if _, err := tx.Exec(`DELETE FROM reviews WHERE expires<=?`, now); err != nil {
 			return err
 		}
@@ -55,7 +92,7 @@ func (s *Store) SaveReview(actor string, items []ChangeItem) (Review, error) {
 				return cmp.Or(cmp.Compare(y.finished, x.finished), cmp.Compare(y.id, x.id))
 			})
 		}
-		_, err := tx.Exec(`INSERT INTO reviews(id,actor,expires,items_json) VALUES(?,?,?,?)`, v.ReviewID, actor, v.Expires, encode(items))
+		_, err := tx.Exec(`INSERT INTO reviews(id,actor,expires,items_json,compared) VALUES(?,?,?,?,?)`, v.ReviewID, actor, v.Expires, encode(items), compared)
 		return err
 	})
 	return v, err
@@ -63,16 +100,27 @@ func (s *Store) SaveReview(actor string, items []ChangeItem) (Review, error) {
 
 func reviewByID(r reader, actor, id string, now int64) (Review, error) {
 	var raw string
+	var compared bool
 	v := Review{ReviewID: id}
-	err := r.QueryRow(`SELECT expires,items_json FROM reviews WHERE id=? AND actor=? AND NOT used AND expires>?`, id, actor, now).Scan(&v.Expires, &raw)
+	err := r.QueryRow(`SELECT expires,items_json,compared FROM reviews WHERE id=? AND actor=? AND NOT used AND expires>?`, id, actor, now).Scan(&v.Expires, &raw, &compared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, fmt.Errorf("%w: review is unavailable or expired", ErrConflict)
 	}
 	if err != nil {
 		return Review{}, err
 	}
-	err = json.Unmarshal([]byte(raw), &v.Items)
-	return v, err
+	if err := json.Unmarshal([]byte(raw), &v.Items); err != nil {
+		return Review{}, err
+	}
+	if len(v.Items) == 0 || !validReviewAction(v.Items[0].Action, len(v.Items), compared) {
+		return Review{}, fmt.Errorf("%w: a fresh comparison is required", ErrConflict)
+	}
+	for _, item := range v.Items {
+		if item.Action != v.Items[0].Action {
+			return Review{}, ErrConflict
+		}
+	}
+	return v, nil
 }
 
 func (s *Store) ReviewByID(actor, id string) (Review, error) {
@@ -108,6 +156,16 @@ func checkReviewed(r reader, item ChangeItem, now int64) error {
 	if err != nil {
 		return err
 	}
+	if item.Action == "install" {
+		digest, err := reviewDigest(r, item.ArtifactID)
+		if err != nil {
+			return err
+		}
+		x.ReportHash = comparedHash(x.ReportHash, digest)
+		if err := validateReviewEvidence(r, item.ArtifactID, digest); err != nil {
+			return err
+		}
+	}
 	if item.Blocked != "" || x.Blocked != "" || x.ReportHash != item.ReportHash || x.FileID != item.FileID || x.Path != item.Path ||
 		x.WorkflowID != item.WorkflowID || x.Version != item.Version || x.AnalysisID != item.AnalysisID ||
 		x.OldHash != item.OldHash || x.NewHash != item.NewHash || x.OldRevision != item.OldRevision ||
@@ -124,25 +182,52 @@ func checkReviewed(r reader, item ChangeItem, now int64) error {
 	return nil
 }
 
-func checkInstallBudget(tx *sql.Tx, policy SafetySettings, items []ChangeItem, media safefile.Capacity, now int64) error {
+// InstallBudget is a request-scoped advisory snapshot of install limits and
+// outstanding reservations. It is never authority for reservation: saveReview
+// and StartBatch rebuild their own snapshot inside the write transaction.
+type InstallBudget struct {
+	count    int
+	reserved int64
+	daily    int
+	free     int
+	media    safefile.Capacity
+}
+
+func installBudget(r reader, policy SafetySettings, media safefile.Capacity, now int64) (InstallBudget, error) {
 	var count int
 	var reserved int64
-	err := tx.QueryRow(`SELECT (SELECT count(*) FROM file_changes WHERE action='install' AND phase='committed' AND finished>?) + count(*),
+	err := r.QueryRow(`SELECT (SELECT count(*) FROM file_changes WHERE action='install' AND phase='committed' AND finished>?) + count(*),
 		coalesce(sum(reserved_bytes),0) FROM pending_changes WHERE action='install'`, now-(24*time.Hour).Milliseconds()).Scan(&count, &reserved)
+	if err != nil {
+		return InstallBudget{}, err
+	}
+	return InstallBudget{count: count, reserved: reserved, daily: policy.DailyReplacements, free: policy.FreePercent, media: media}, nil
+}
+
+func (b InstallBudget) Check(size int64) error {
+	if b.count+1 > b.daily {
+		return fmt.Errorf("%w: rolling 24-hour installation limit", ErrConflict)
+	}
+	if size <= 0 || size > math.MaxInt64-b.reserved {
+		return fmt.Errorf("%w: invalid media reservation", ErrConflict)
+	}
+	if !protocol.Fits(b.media, b.reserved+size, b.free, 0) {
+		return fmt.Errorf("%w: insufficient media capacity", ErrConflict)
+	}
+	return nil
+}
+
+func checkInstallBudget(tx *sql.Tx, policy SafetySettings, items []ChangeItem, media safefile.Capacity, now int64) error {
+	b, err := installBudget(tx, policy, media, now)
 	if err != nil {
 		return err
 	}
-	if count+len(items) > policy.DailyReplacements {
-		return fmt.Errorf("%w: rolling 24-hour installation limit", ErrConflict)
-	}
 	for _, item := range items {
-		if item.ReservedBytes <= 0 || item.ReservedBytes > math.MaxInt64-reserved {
-			return fmt.Errorf("%w: invalid media reservation", ErrConflict)
+		if err := b.Check(item.ReservedBytes); err != nil {
+			return err
 		}
-		reserved += item.ReservedBytes
-	}
-	if !protocol.Fits(media, reserved, policy.FreePercent, 0) {
-		return fmt.Errorf("%w: insufficient media capacity", ErrConflict)
+		b.count++
+		b.reserved += item.ReservedBytes
 	}
 	return nil
 }

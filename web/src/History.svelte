@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { SvelteMap, SvelteSet } from 'svelte/reactivity'
   import { ChevronDown, ChevronRight, FileOutput, History, RotateCcw, SearchX } from '@lucide/svelte'
   import { action, api, app, retryJob } from './api.svelte'
@@ -24,10 +25,12 @@
     () => changes ? '' : `/history?${filters}`,
     () => `${data.stats.succeeded}:${data.stats.failed}:${data.stats.cancelled}:${data.changeRevision}`,
   )
-  const selected = new SvelteMap<number, { id: number; path?: string; installable: boolean; retirable: boolean }>()
+  const selected = new SvelteMap<number, { id: number; path?: string }>()
   const enabled = $derived(data.settings.replacementEnabled)
   const busy = $derived(app.pending.has('preview'))
+  const controller = new AbortController()
   let preview = $state.raw<{ review: Review; operation: ChangeAction; staged: Map<number, string> }>()
+  onDestroy(() => controller.abort())
 
   function filter(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault()
@@ -40,13 +43,19 @@
     selected.clear()
   }
 
-  function review(operation: ChangeAction) {
+  function review(operation: Exclude<ChangeAction, 'install'>) {
     const values = [...selected.values()]
     const artifactIds = values.map(item => item.id)
     const staged = new Map(values.flatMap(item => item.path ? [[item.id, item.path] as const] : []))
     return action('preview', async () => {
-      const review = await api<Review>('/changes/preview', { action: operation, artifactIds })
-      preview = { operation, review, staged }
+      try {
+        const review = await api<Review>('/changes/preview', { action: operation, artifactIds }, 'POST', controller.signal)
+        if (controller.signal.aborted) return
+        preview = { operation, review, staged }
+      } catch (reason) {
+        if (controller.signal.aborted) return
+        throw reason
+      }
     }, '')
   }
 
@@ -57,12 +66,12 @@
   }
 </script>
 
-{#snippet select(fileId: number, id: number, path?: string, installable = false, retirable = false)}
+{#snippet select(fileId: number, id: number, path?: string)}
   {const checked = $derived(selected.get(fileId)?.id === id)}
   <label class="row mt-2"><input type="checkbox" {checked}
     disabled={busy || (!checked && (selected.size >= 100 || selected.has(fileId)))}
-    onchange={event => event.currentTarget.checked ? selected.set(fileId, { id, path, installable, retirable }) : selected.delete(fileId)} />
-    Select #{id} for {changes ? 'restore or purge' : [installable && enabled && 'install', retirable && 'retirement'].filter(Boolean).join(' or ')}
+    onchange={event => event.currentTarget.checked ? selected.set(fileId, { id, path }) : selected.delete(fileId)} />
+    Select #{id} for {changes ? 'restore or purge' : 'retirement'}
   </label>
 {/snippet}
 
@@ -70,6 +79,7 @@
 <div class="row mb-4 flex-wrap">
   <a class={['btn', { primary: !changes }]} href="#history">Jobs &amp; outputs</a>
   <a class={['btn', { primary: changes }]} href="#history/changes">Changes &amp; backups</a>
+  <a class="btn" href="#review">Review replacements ({count(data.pendingReplacements)})</a>
   {#if !enabled}<a href="#settings" class="link">Replacement disabled</a>{/if}
 </div>
 {#if !batchId}
@@ -97,8 +107,7 @@
       <button class="btn small" disabled={busy || !enabled} onclick={() => review('restore')}>Review restore</button>
       <button class="btn small danger" disabled={busy || !enabled} onclick={() => review('purge')}>Review purge</button>
     {:else}
-      <button class="btn small" disabled={busy || !enabled || [...selected.values()].some(item => !item.installable)} onclick={() => review('install')}>Review install</button>
-      <button class="btn small danger" disabled={busy || [...selected.values()].some(item => !item.retirable)} onclick={() => review('retire')}>Review retirement</button>
+      <button class="btn small danger" disabled={busy} onclick={() => review('retire')}>Review retirement</button>
     {/if}
   </div>
 {/if}
@@ -189,9 +198,11 @@
                           <a class="link" href="#history/changes">Changes &amp; backups · {artifact.backupState || 'legacy'}</a>
                         {:else}
                           {#if !artifact.replaceable}<span class="hint">Staging only · no eligible full-file replacement</span>
-                          {:else if !enabled}<a href="#settings" class="link">Replacement disabled</a>{/if}
-                          {#if check?.decision === 'verified' || (check?.decision === 'review' && enabled && artifact.replaceable)}
-                            {@render select(job.fileId, artifact.id, artifact.path, artifact.replaceable, check.decision === 'verified')}
+                          {:else if check?.decision === 'verified' || check?.decision === 'review'}
+                            <a class="btn small" href="#review/{artifact.id}">Compare replacement</a>
+                          {/if}
+                          {#if check?.decision === 'verified'}
+                            {@render select(job.fileId, artifact.id, artifact.path)}
                           {/if}
                         {/if}
                         {#if report}

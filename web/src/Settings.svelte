@@ -109,7 +109,7 @@
       <span class="tag">{settings.replacementEnabled ? 'Enabled' : 'Disabled'} · Server controlled</span>
     </div>
     <p class="mt-3 max-w-2xl text-sm text-slate-600">Outputs are saved to <code>/staging</code>. Originals are never replaced automatically.
-      {#if settings.replacementEnabled}Confirm replacement for an eligible artifact in <a class="link" href="#history">History</a> to back up and replace its original.
+      {#if settings.replacementEnabled}Compare each eligible result in <a class="link" href="#review">Review</a> before confirming replacement.
       {:else}Replacement requires explicit opt-in on the server and cannot be enabled here.{/if}
     </p>
   </section>

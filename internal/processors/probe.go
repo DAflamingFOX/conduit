@@ -142,6 +142,7 @@ type media struct {
 	matroska bool // concrete EBML DocType for previews; FFprobe groups MKV with WebM
 	Format   struct {
 		Name     string `json:"format_name"`
+		Start    string `json:"start_time"`
 		Duration string
 		Tags     map[string]string
 	}
@@ -185,7 +186,7 @@ func inspect(ctx context.Context, in *os.File) (media, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	args := []string{"-v", "error", "-of", "json", "-show_data_hash", "sha256", "-show_entries",
-		"format=format_name,duration:format_tags:chapter=start_time,end_time:chapter_tags=title:stream_tags:" +
+		"format=format_name,start_time,duration:format_tags:chapter=start_time,end_time:chapter_tags=title:stream_tags:" +
 			"stream_side_data:" +
 			"stream=index,codec_type,codec_name,codec_tag_string,width,height,duration,nb_frames,bit_rate,pix_fmt,field_order,sample_aspect_ratio," +
 			"color_range,color_space,color_transfer,color_primaries,channels,channel_layout,extradata_hash," +

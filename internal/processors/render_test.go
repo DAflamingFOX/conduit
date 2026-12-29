@@ -2,6 +2,7 @@ package processors
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -132,6 +133,7 @@ func TestRenderRealTracksAndVideo(t *testing.T) {
 	if err := p.Run(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
+	report := recordStreams(t, &job)
 	if err := p.Validate(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +155,28 @@ func TestRenderRealTracksAndVideo(t *testing.T) {
 	b, _ := os.Stat(job.Output)
 	if b.Size() <= a.Size() {
 		t.Fatalf("fixture must grow overall with stereo additions despite a smaller video: %d -> %d", a.Size(), b.Size())
+	}
+	if report.BeforeBytes != a.Size() || report.AfterBytes != b.Size() {
+		t.Fatalf("missing whole-file growth: %+v", report)
+	}
+	var encoded, surround, mix, audioDrop, subtitleDrop bool
+	for _, row := range report.Tracks {
+		src, dst := row.Before, row.After
+		switch {
+		case row.Action == "encode" && dst != nil && row.BeforeBytes != nil && row.AfterBytes != nil:
+			encoded = src.Codec == "ffv1" && dst.Codec == "av1" && dst.Width == 256 && dst.Height == 144 &&
+				dst.PixelFormat == "yuv420p10le" && *row.BeforeBytes > *row.AfterBytes
+		case src.Index == 1 && row.Action == "copy" && dst != nil:
+			surround = src.Channels == 6 && dst.Channels == 6 && dst.Index == 1 && dst.Language == "fra"
+		case src.Index == 1 && row.Action == "mix" && dst != nil:
+			mix = src.Channels == 6 && dst.Channels == 2 && dst.Layout == "stereo" && dst.Index == 2 && dst.Codec == "aac"
+		case row.Action == "drop" && src.Language == "spa" && dst == nil && row.Reason != "":
+			audioDrop = audioDrop || row.Kind == "audio"
+			subtitleDrop = subtitleDrop || row.Kind == "subtitle"
+		}
+	}
+	if !encoded || !surround || !mix || !audioDrop || !subtitleDrop {
+		t.Fatalf("incomplete measured stream changes: %+v", report.Tracks)
 	}
 	truncate(t, job.Output, 16000)
 	if p.Validate(t.Context(), job) == nil {
@@ -261,8 +285,17 @@ func TestRenderPackaging(t *testing.T) {
 			if err := p.Run(t.Context(), job); err != nil {
 				t.Fatal(err)
 			}
+			report := recordStreams(t, &job)
 			if err := p.Validate(t.Context(), job); err != nil {
 				t.Fatal(err)
+			}
+			if report.BeforeChapters != 1 || report.AfterChapters != tc.chapters {
+				t.Fatalf("wrong measured chapter counts: %+v", report)
+			}
+			if tc.subtitle == "mov_text" && !slices.ContainsFunc(report.Tracks, func(row trackMeasurement) bool {
+				return row.Action == "convert" && row.Before.Codec == "subrip" && row.After != nil && row.After.Codec == "mov_text"
+			}) {
+				t.Fatalf("missing measured subtitle conversion: %+v", report.Tracks)
 			}
 			m := probed(t, job.Output)
 			var videos int
@@ -289,9 +322,22 @@ func TestRenderMP4AndFallback(t *testing.T) {
 	if err := p.Run(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Validate(t.Context(), job); err != nil {
+	var copied engine.Quality
+	var dips frameLog
+	job.Record = func(f engine.Finding) {
+		if f.Kind == "quality" && f.Status == "pass" {
+			if err := json.Unmarshal(f.Data, &copied); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := p.Validate(engine.WithFrameCollector(t.Context(), &dips), job); err != nil {
 		t.Fatal(err)
 	}
+	if len(dips) != 0 || copied != (engine.Quality{Copied: true, Version: 1, Digest: dips.Digest()}) {
+		t.Fatalf("copied video must not claim measured similarity: %+v, %v", copied, dips)
+	}
+	job.Record = nil
 	requireAV1(t)
 	job.Output = filepath.Join(t.TempDir(), "rejection.mkv")
 	job.Config = engine.Config{"videoProfiles": sampleProfile, "meanSSIM": "1", "fallback": "fail"}
