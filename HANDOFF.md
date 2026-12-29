@@ -1,32 +1,40 @@
 # Conduit handoff
 
-**Next decision:** authorize a commit/PR for the reviewed working tree, then separately authorize publication of the exact digest pair. No commit, PR, push, tag, publication, deployment or real-library access has been performed from this uncommitted tree. Migration 007 adds review evidence and rejects old unused install tokens.
+**Next decision:** authorize packaged/browser/upgrade requalification and publication of the new candidate on `release/production-readiness` (fix commit `c4d07cc8c96de0ceacb1c3deec57b72189b4177a`). No push, tag, image publication, deployment or library write has been performed for this candidate.
 
-## Release-gap implementation and packaged rehearsal
+## Current candidate
 
-Uncommitted working tree on `main` at `b939765401533b9f5ada86fa2b7bdb5032260f77` (prior comparison gate plus evidence integrity binding, write blockers, playback/expiry guards, restart-recovery tests and extended smoke modes). Local integrated gates passed with Go 1.26.12, FFmpeg and Chromium 159 on linux/amd64:
+Two defects found during authorized five-clip sample staging on the published `ff1d7d24…` pair were fixed:
 
-- `make check test build` and full `go test -race -count=1 -v ./...` passed with no skipped tests; focused race command in the plan passed; `bash -n scripts/smoke-compose.sh` passed.
-- Disposable Compose default lane, prebuilt interactive read-only and writable lanes, and schema-6→7 upgrade/rollback lane passed using locally built v6 rehearsal images from `dcdc0765e893`; exact rollback tree hashes/metadata, backup, legacy-review rejection and restored schema matched.
-- Chromium desktop (1360×920) and phone (390×844) checks passed: measured dips pagination/seek/replay/sync/buffering pause, copied-video and unsupported-video labeling, audio-only download/local-playback guidance, hash-verified downloads, real stale-file `409` teardown, comparison and final-review client deadlines via stepped virtual time, canceled preview with no mutation, single-file install and batch restore with backup hashes, rescan suppression, dropped-response ledger reconciliation, and logout during playback and an open dialog with 401s and no reconnect over the fallback interval.
+- Copied bitmap subtitles such as HDMV PGS have no FFprobe packet duration. Same-codec copies now accept absent durations on both sides when packet payloads and video-relative starts match; subtitle conversions still require positive durations and timing equality.
+- Measured attachment tracks legitimately carry an empty codec. Review-evidence mapping validation now permits empty codec fields for attachments only, while retaining nonempty codec checks for video, audio and subtitle tracks.
 
-Recorded boundaries before publication or a real library: the local unprivileged rehearsal could not preserve SELinux `security.selinux` labels across offline copies (only labels were excluded from copy manifests; modes, owners, times, ACLs, other xattrs and hashes were verified), so a production offline backup must preserve labels as root or with equivalent tooling. Chromium 159 does not decode HEVC or AC-3; those cases were reviewed through verified download fallback and local FFmpeg decode, and the installed MKV was checked with FFprobe/FFmpeg rather than native Chromium MKV playback. Only linux/amd64 was exercised locally; native arm64 and the published digest pair remain unverified until CI and authorized §3 steps.
+Verified locally on Linux/amd64 with Go 1.26, FFmpeg and CGO enabled:
 
-## Prior verified image checkpoint
+- `make check test build` passed (embedded console, Svelte check, `go vet`, Go tests and binary build).
+- `go test -race -count=1 ./...` passed with no skipped tests.
+- Focused processor and store race tests passed, including new regression cases for copied PGS-style cues without durations and attachment evidence mapping.
+- Temporary non-committed probes confirmed the actual rejected PGS output now validates and the actual multi-attachment server report produces prepared review evidence; `bash -n scripts/smoke-compose.sh` passed.
 
-[Revision `dcdc0765e893`](https://github.com/DAflamingFOX/conduit/commit/dcdc0765e893e4639b08c634ba6878bfc26de551) · [Native CI and paired image manifest](https://github.com/DAflamingFOX/conduit/actions/runs/52443065575)
+Not rerun on this candidate commit: packaged Compose default/prebuilt/interactive/upgrade lanes, browser acceptance, distributed two-host rehearsal, CI publication and native arm64 digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
-- Build, console checks, Go race tests and disposable Compose smoke passed. Both linux/amd64 and linux/arm64 image revisions were verified. This is a tested SHA pair, not a stable promotion. Recheck the manifest and digests before any authorized deployment.
-- An isolated two-host trial analyzed 15 test clips without creating jobs or staged media. Only two reviewed clips were queued. Both passed server validation, independent audio/subtitle packet comparisons and restart persistence checks.
-- The 1080p encode retried once within the same attempt. The 4K encode retained HDR10 signaling. Both reduced video payload and added stereo while retaining surround. Whole-file size can grow despite smaller video.
-- Trial containers and transport secrets were removed, the trial worker key was revoked, and private evidence and staged results were retained. Input hashes and live service identities, workflow and history were unchanged.
+## Prior verified checkpoint (`ff1d7d24…`)
+
+- Release candidate `ff1d7d24b77d33c54ebd14f4b8e2b188c289eed2` was committed, reviewed via PR #1, merged/fast-forwarded to `main`, and published by a successful main-push workflow. The verified digest pair and OCI revision labels matched that SHA on both amd64 and arm64 manifests. amd64 prebuilt default, interactive, interactive-writable and upgrade/rollback lanes passed locally with the v6 rehearsal previous pair; native arm64 post-publication digest smoke and verification against a previous published artifact remained open.
+- Isolated two-host rehearsal on split server/worker hosts passed generated-fixture transport/auth, marker and capacity failures/restores, queue/validation overlap, concurrent compare/media ranges, upload regression, credential rotation/revocation fencing, restart persistence, writable install/restore, stopped-state backup recovery, browser checks through the HTTPS proxy, and a disposable 2,097,152-frame load harness. All rehearsal resources were removed afterward.
+- Authorized read-only library index/analysis on the published pair indexed 15 generated test clips (330,433,574 bytes), matched host and second-host metadata/hashes before and after, and found zero writes/jobs/reservations. Analysis completed 15/15 with 13 compliant, 2 tracks-classified copy-only items, four protected-video preserves, and no `other`/blocked/ineligible classes.
+- Authorized five-clip staging on the published pair succeeded four jobs and failed one: PGS subtitle timing validation rejected a copied HDMV PGS stream (`stream 10 after 0 cues`), and the newly added review-evidence mapping rejected attachment tracks with empty codecs. These are fixed in the current candidate. Two other artifacts remain conservatively `ineligible` because of HDR warnings (Dolby Vision dynamic/ambiguous metadata; protected frame metadata not independently verified); one artifact was `verified` and pending only because replacement was disabled. Staged outputs and the rejected attempt were retained; the library baseline remained unchanged. Playback was not accepted because the gate stopped on the two defects.
+- The five-clip sample was a reduced sample (5 of 15 indexed clips, below the 20-title full-playback threshold); explicit operator acceptance of the reduced count is required before any writable qualification.
+
+## Boundaries and next gates
+
+1. Authorize packaged Compose default/prebuilt/interactive/upgrade lanes, browser acceptance and CI/PR/publication for the new candidate. CI PR runs must remain nonpublishing; a main push is a separate publication decision.
+2. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host.
+3. A published new digest pair must repeat the two-host read-only/staging qualification before representative sample playback and review; do not carry `ff1d7d24…` evidence across the changed build.
+4. §7 writes remain unauthorized and require explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement. No automatic scans, automatic workflows or automatic purge are authorized.
 
 ## Regression worth preserving
 
-The first distributed trial failed with `substituted upload`. A pre-open stat can precede NFS write-delegation recall. [Upload inventory](internal/server/uploads.go) now pins a regular file, opens it for reading and records metadata after recall. [The regression test](internal/server/uploads_test.go) exercises a real Linux write lease and rejects a different inode even with identical bytes and timestamps. Do not replace this with a delay or a size-only comparison.
+The first distributed trial failed with `substituted upload`. A pre-open stat can precede NFS write-delegation recall. [Upload inventory](internal/server/uploads.go) pins a regular file, opens it for reading and records metadata after recall. [The regression test](internal/server/uploads_test.go) exercises a real Linux write lease and rejects a different inode even with identical bytes and timestamps. Do not replace this with a delay or a size-only comparison.
 
-## Next authorized work
-
-Step 3 requires explicit scope for the candidate commit and PR and, separately, authorization naming the reviewed commit and Docker Hub destination before a main push publishes images. Step 4 and later require separate authorization naming test hosts, isolated networks, temporary mounts, the exact digest pair, and then library paths and maintenance windows. Until then, keep changes local; do not republish or repoint an existing installation. The prior `dcdc0765e893` checkpoint remains only code/migration rehearsal evidence, not a verified current-tree release.
-
-Follow the [operator gates](docs/roadmap.md#before-considering-a-real-library) for sampling, complete-title staging, human playback acceptance and any later writable trial. Do not repoint an existing library or treat this document as permission to access one.
+Follow the [operator gates](docs/roadmap.md#before-considering-a-real-library) for sampling, complete-title staging, human playback acceptance and any later writable trial. This document is not authorization to access a real library or publish images.
