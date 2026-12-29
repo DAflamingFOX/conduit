@@ -105,9 +105,11 @@ func (h *hdrMetadata) addSideData(fields map[string]string) bool {
 	case "Content light level metadata":
 		cll, err1 := strconv.ParseUint(fields["max_content"], 10, 16)
 		fall, err2 := strconv.ParseUint(fields["max_average"], 10, 16)
-		if err1 != nil || err2 != nil || cll == 0 || cll > 10000 || fall > cll {
+		if err1 != nil || err2 != nil || cll > 10000 || fall > cll {
 			return false
 		}
+		// A zero MaxCLL/MaxFALL pair signals unspecified levels, just like
+		// an absent CLL record. Do not synthesize brightness values.
 		light := [2]uint16{uint16(cll), uint16(fall)}
 		if h.light != [2]uint16{} && h.light != light {
 			return false

@@ -55,6 +55,13 @@ max_average=400
 	if h, err := readHDR(strings.NewReader(frame+frame), nil, false); err != nil || h == nil || h.light != [2]uint16{1000, 400} {
 		t.Fatalf("lost static content light: %+v, %v", h, err)
 	}
+	unknown := strings.NewReplacer("max_content=1000", "max_content=0", "max_average=400", "max_average=0").Replace(frame)
+	if h, err := readHDR(strings.NewReader(unknown+unknown), &hdrMetadata{}, false); err != nil || h == nil || *h != (hdrMetadata{}) {
+		t.Fatalf("unspecified content light must stay unspecified: %+v, %v", h, err)
+	}
+	if _, err := readHDR(strings.NewReader(unknown+frame), nil, false); !errors.Is(err, errUnsupportedHDR) {
+		t.Errorf("unexpected change from unspecified to known levels: %v", err)
+	}
 	for _, change := range []struct{ from, to string }{
 		{"Content light level metadata", "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"},
 		{"Content light level metadata", "Dolby Vision RPU Data"},
@@ -62,6 +69,7 @@ max_average=400
 		{"max_content=1000", "max_content=2000"},
 		{"max_average=400", "max_average=401"},
 		{"max_average=400", ""},
+		{"max_content=1000", "max_content=0"},
 		{"color_range=tv", "color_range=pc"},
 		{"color_transfer=smpte2084", "color_transfer=arib-std-b67"},
 	} {
@@ -106,6 +114,23 @@ func TestRenderStaticHDR10(t *testing.T) {
 	if ok, err := want.verify(t.Context(), out); err != nil || !ok {
 		t.Fatalf("lost mastering display or content light metadata: %v", err)
 	}
+
+	t.Run("unspecified light levels", func(t *testing.T) {
+		task := job
+		task.Input = muxFixture(t, "-f", "lavfi", "-i", picture, "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+			"repeat-headers=0:pools=none:frame-threads=1:log-level=error:master-display=G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,0):max-cll=0,0")
+		task.Output = filepath.Join(t.TempDir(), "unspecified.mkv")
+		if err := p.Run(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Validate(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		encoded := probed(t, task.Output)
+		if v := encoded.video(); v == nil || v.Codec != "av1" || !hdr10Signals(v) {
+			t.Fatalf("expected HDR10 AV1 with unknown content light, got %+v", v)
+		}
+	})
 
 	// A replacement can have the right color tags but no mastering or light data.
 	job.Output = muxFixture(t, "-f", "lavfi", "-i", picture, "-c:v", "libsvtav1", "-preset", "10", "-svtav1-params", "lp=2")
