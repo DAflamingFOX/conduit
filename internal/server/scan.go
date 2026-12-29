@@ -154,7 +154,9 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 		if err != nil {
 			return err
 		}
-		if !cached {
+		// Refresh pre-graph video metadata once on rescan, without changing
+		// the file revision or the metadata pinned by existing jobs.
+		if !cached || (f.Metadata["media.videoCodec"] != "" && f.Metadata["media.dynamicRange"] == "") {
 			source, opened, err := safefile.OpenIn(s.media, name)
 			if err != nil {
 				return err

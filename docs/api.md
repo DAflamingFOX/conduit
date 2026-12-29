@@ -12,7 +12,7 @@ Types below use `string` unless stated. JSON arrays are not null. Metadata and c
 
 - `Library`: `id:number,name,path` (relative, `.` means `/media`), `fileCount:number,lastScan:number,scanning:boolean,error`.
 - `File`: `id:number,libraryId:number,path,size:number,modified:number,metadata`. Keys `file.ext` (lowercase with dot), `file.size` (bytes), `file.name`; video also has `media.videoCodec`, `media.width`, `media.height`, `media.duration` (seconds), `media.audioCodec`, `media.format` when available.
-- `Condition`: `field,op,value`; all predicates must match. `op` is `eq`, `ne`, `contains`, `exists`, `gt` or `lt`. Missing fields do not match.
+- `Condition`: `field,op,value`; all predicates must match. `op` is `eq`, `ne`, `contains`, `exists`, `gt`, `gte`, `lt` or `lte`. Missing fields do not match. Scans add `media.dynamicRange` (`SDR`, `HDR10`, `Dolby Vision`, `HLG`, `HDR`) and, when reported by the source, `media.videoBitrate` in bits/sec.
 - `Workflow`: `id:number,version:number,name,libraryId:number` (0 = all), `automatic:boolean,rules:Condition[],steps:Step[]`.
 - `Step`: `id,processor,input,config,when:Condition[],publish:boolean`. ID starts with a letter and contains up to 48 letters/digits/underscore/hyphen. `input` is `source` or an earlier step ID. Conditional branches whose input is skipped also skip. At least one step must publish. `file.copy`, `file.gzip`: config `{}`. `media.transcode`: `{codec:"libx264"|"libx265",crf:"23",preset:"medium",container:"mp4"|"mkv"}` (CRF 0–51; presets ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow). `media.thumbnail`: `{}`. Use a `media.videoCodec exists` rule for video workflows.
 - `Worker`: `id,name,capabilities:string[],hardware,lastSeen:number,online:boolean,paused:boolean`.
@@ -22,13 +22,32 @@ Types below use `string` unless stated. JSON arrays are not null. Metadata and c
 - `Settings`: `scanInterval:number` (minutes 0–10080, 0 disables periodic scans), `maxAttempts:number` (1–10, cap on automatic lease recovery), `replacementEnabled:boolean` (read-only deployment flag).
 - `Stats`: `files:number,bytes:number,queued:number,running:number,succeeded:number,failed:number,cancelled:number,online:number,outputBytes:number`.
 
+### Branches and settings nodes
+
+`flow.branch` takes a nonempty `when`, `input:""`, `config:{}`, `publish:false` and `then` / `else` arrays of steps. Only one arm runs. Each arm can reference files produced earlier on its path, including enclosing lists. Files local to an arm cannot be referenced after the join. Settings do continue after the join. IDs must be unique throughout. A workflow supports 96 nodes, eight nested branches and up to 256 distinct settings paths.
+
+Settings use `input:""`, `publish:false`, `when:[]`. Place them before `media.render`; each replaces the previous settings of that type on the selected path. In a graph the mux takes only container, attachments, chapters and extraVideo. Existing flat workflows can use the original combined config. Other keys are grouped as follows:
+
+| Node | String config keys |
+| --- | --- |
+| `media.sample` | `sampleStart` (0–86400), `sampleDuration` (0–3600), seconds. Zero duration disables sampling. |
+| `media.guard` | `skipCodecs`, `hdr` (`copy`, `reject`, `hdr10`), `dolbyVision` (`copy`, `reject`), `unsafeVideo` |
+| `media.video` | `videoProfiles` |
+| `media.size` | `smaller` |
+| `media.quality` | `meanSSIM`, `worstSSIM` |
+| `media.adaptive` | `adaptive` (default false), `crfStep` (1–8, default 2), `crfMax` (1–63, default 36), `crfRetries` (1–5, default 2). Requires `smaller` and a positive quality minimum when enabled. |
+| `media.fallback` | `fallback` |
+| `media.audio` | `audioMode`, `audioLanguages`, `keepNative`, `nativeLanguages`, `keepCommentary`, `keepUnknownAudio` |
+| `media.stereo` | `stereoMix`, `mixCodec`, `mixBitrate` |
+| `media.subtitles` | `subtitleMode`, `subtitleLanguages`, `keepUnknownSubtitles`, `keepForced` |
+
 ### `media.render`
 
 Use `input:"source"`. Config is a string map, including `"true"` / `"false"` flags and stringified numbers. `{}` remuxes into MKV without filtering, stereo additions or video encoding. FFprobe reports `media.audioTracks` and `media.subtitleTracks` summaries where available. Settings:
 
 - `container`: `mkv` or `mp4`. `chapters` and `extraVideo` default true. `attachments` defaults true for MKV, must be false for MP4.
 - `videoProfiles`: JSON **string** containing up to 24 ordered objects. Empty array copies. Otherwise end with exactly one `{"field":"always",...}`. Earlier rows use `field` (`width` or `height`), `op` (`eq`, `gte`, `lte`) and integer `value`. Every row has `codec` (`copy`, `libsvtav1`, `libx264`, `libx265`). For encoders include string `preset`, integer `crf`, `gop` (0 automatic) and `depth` (8 or 10). SVT also requires integer `tune`, `grain`, `lookahead` (-1 automatic) and `parallelism` (0 automatic). No free-form FFmpeg arguments.
-- `skipCodecs`: comma-separated FFprobe video codec names. `hdr` and `unsafeVideo`: `copy` (default) or `reject` for encoding profiles. `smaller`: require fewer video packet bytes. `meanSSIM` and `worstSSIM`: 0 (off) to 1. `fallback`: `copy` (default) or `fail` on rejected video trials.
+- `skipCodecs`: comma-separated FFprobe video codec names. `hdr`, `dolbyVision` and `unsafeVideo` default to `copy`. `hdr10` enables supported static HDR10 with 10-bit SVT-AV1. `smaller`: require fewer video packet bytes. `meanSSIM` and `worstSSIM`: 0 (off) to 1. `fallback`: `copy` (default) or `fail` on rejected video trials.
 - `audioMode`: `all` or `languages` with `audioLanguages`. `keepNative`, `keepUnknownAudio`, `keepCommentary` default true. Optional `nativeLanguages` overrides original language detection. `stereoMix` enables extra two-channel tracks; `mixCodec` is `aac` or `libopus`, `mixBitrate` 64–512 kb/s (default 160).
 - `subtitleMode`: `all`, `none` or `languages` with `subtitleLanguages`. `keepUnknownSubtitles` defaults true, `keepForced` false. Language lists are comma-separated ISO codes.
 

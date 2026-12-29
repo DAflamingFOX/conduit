@@ -66,11 +66,13 @@ type stream struct {
 	Index         int
 	Type          string `json:"codec_type"`
 	Codec         string `json:"codec_name"`
+	CodecTag      string `json:"codec_tag_string"`
 	Width         int
 	Height        int
 	Duration      string
 	Frames        string `json:"nb_frames"`
 	PixFmt        string `json:"pix_fmt"`
+	BitRate       string `json:"bit_rate"`
 	FieldOrder    string `json:"field_order"`
 	Aspect        string `json:"sample_aspect_ratio"`
 	ColorRange    string `json:"color_range"`
@@ -142,7 +144,7 @@ func inspect(ctx context.Context, in *os.File) (media, error) {
 	defer cancel()
 	args := []string{"-v", "error", "-of", "json", "-show_data_hash", "sha256", "-show_entries",
 		"format=format_name,duration:format_tags:chapter=start_time,end_time:stream_tags:stream_side_data=side_data_type:" +
-			"stream=index,codec_type,codec_name,width,height,duration,nb_frames,pix_fmt,field_order,sample_aspect_ratio," +
+			"stream=index,codec_type,codec_name,codec_tag_string,width,height,duration,nb_frames,bit_rate,pix_fmt,field_order,sample_aspect_ratio," +
 			"color_range,color_space,color_transfer,color_primaries,channels,channel_layout,extradata_hash:" +
 			"stream_disposition=attached_pic,default,original,dub,comment,forced,hearing_impaired,visual_impaired"}
 	cmd := exec.CommandContext(ctx, "ffprobe", append(args, inputArgs()...)...)
@@ -184,6 +186,14 @@ func (Probe) Analyze(ctx context.Context, path string) (engine.Metadata, error) 
 	}
 	if v := m.video(); v != nil {
 		meta["videoCodec"] = v.Codec
+		meta["dynamicRange"] = dynamicRange(v)
+		bitrate := v.BitRate
+		if bitrate == "" {
+			bitrate = trackTag(v.Tags, "BPS")
+		}
+		if n, err := strconv.ParseUint(bitrate, 10, 64); err == nil && n > 0 {
+			meta["videoBitrate"] = bitrate
+		}
 		meta["width"] = strconv.Itoa(v.Width)
 		meta["height"] = strconv.Itoa(v.Height)
 	}
@@ -219,7 +229,7 @@ func encoderCapability(codec string) string { return "encoder:" + codec }
 
 // Discover reports installed encoders, not every codec the binary can decode.
 func Discover(ctx context.Context) (capabilities []string, hardware string) {
-	capabilities = []string{"file.copy", "file.gzip"}
+	capabilities = []string{"file.copy", "file.gzip", "flow.graph"}
 	hardware = fmt.Sprintf("%s/%s, %d logical CPUs", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	// Container quotas may be smaller than the host CPU count.
 	if raw, err := os.ReadFile("/sys/fs/cgroup/cpu.max"); err == nil {
@@ -263,7 +273,7 @@ func Discover(ctx context.Context) (capabilities []string, hardware string) {
 	if encoders["aac"] && (encoders["libx264"] || encoders["libx265"]) {
 		capabilities = append(capabilities, "media.transcode")
 	}
-	capabilities = append(capabilities, "media.render")
+	capabilities = append(capabilities, "media.render", "media.render.v2")
 	for _, codec := range []string{"libx264", "libx265", "libsvtav1", "aac", "libopus", "ass", "mov_text"} {
 		if encoders[codec] {
 			capabilities = append(capabilities, encoderCapability(codec))

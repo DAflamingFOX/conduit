@@ -1,60 +1,52 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte'
-  import { AudioLines, Captions, ChevronDown, Film, Package } from '@lucide/svelte'
-  import { audioSummary, readProfiles, subtitleSummary, videoSummary } from './render'
+  import { untrack } from 'svelte'
+  import { readProfiles } from './render'
   import VideoProfiles from './VideoProfiles.svelte'
 
-  let { config = $bindable() }: { config: Record<string, string> } = $props()
-  let profiles = $state(untrack(() => readProfiles(config.videoProfiles)))
+  let { processor, config = $bindable() }: { processor: string; config: Record<string, string> } = $props()
   const mp4 = $derived(config.container === 'mp4')
-  let mkvAttachments: string | undefined
-  const extras = $derived([
-    !mp4 && config.attachments !== 'false' && 'attachments',
-    config.chapters !== 'false' && 'chapters',
-    config.extraVideo !== 'false' && 'extra video',
-  ].filter(Boolean).join(', '))
+
+  // Reset drafts when switching nodes, not when a keystroke updates the config.
+  function inspectorDraft(kind: string, node: Record<string, string>) {
+    const draft = $state({
+      profiles: kind === 'media.video' ? untrack(() => readProfiles(node.videoProfiles)) : null,
+      inputs: {} as Record<string, string>,
+      mkvAttachments: undefined as string | undefined,
+    })
+    return draft
+  }
+  const draft = $derived(inspectorDraft(processor, config))
   const language = String.raw`[A-Za-z]{2,3}(?:(?:-|_)[A-Za-z]{4})?(?:(?:-|_)(?:[A-Za-z]{2}|[0-9]{3}))?`
   const languages = `\\s*${language}\\s*(?:,\\s*${language}\\s*)*`
   const codecNames = String.raw`\s*[A-Za-z0-9_]{1,64}\s*(?:,\s*[A-Za-z0-9_]{1,64}\s*)*`
 
   function setContainer(value: string) {
     if (value === 'mp4') {
-      mkvAttachments = config.attachments
+      draft.mkvAttachments = config.attachments
       config.attachments = 'false'
-    } else if (mkvAttachments === undefined) {
+    } else if (draft.mkvAttachments === undefined) {
       delete config.attachments
     } else {
-      config.attachments = mkvAttachments
+      config.attachments = draft.mkvAttachments
     }
     config.container = value
   }
 
   // A temporarily invalid value must not prevent saving after its mode is
   // switched off. Keep it visible when that control is opened again.
-  let unfinished = $state<Record<string, string>>({})
   function editInput(key: string, input: HTMLInputElement) {
-    if (!input.validity.valid) {
-      unfinished[key] = input.value
-      delete config[key]
-      return
-    }
-    delete unfinished[key]
-    if (!input.value) delete config[key]
+    draft.inputs[key] = input.value
+    if (!input.validity.valid || !input.value) delete config[key]
     else config[key] = input.type === 'number' ? String(input.valueAsNumber) : input.value
   }
 </script>
 
-{#snippet section(Icon: typeof Film, title: string, summary: string, body: Snippet)}
-  <details class="group min-w-0 rounded-xl border border-line" oninvalidcapture={event => event.currentTarget.open = true}>
-    <summary class="row list-none rounded-xl p-3 hover:bg-slate-50 sm:gap-4 sm:px-4">
-      <span class="tile size-8 rounded-lg"><Icon size={17} /></span>
-      <span class="grid min-w-0 flex-1 items-center gap-x-3 sm:grid-cols-[7rem_minmax(0,1fr)]">
-        <strong>{title}</strong><span class="hint break-path">{summary}</span>
-      </span>
-      <ChevronDown size={17} class="text-muted group-open:rotate-180" />
-    </summary>
-    <div class="stack gap-4 rounded-b-xl border-t border-line bg-slate-50 p-3 sm:p-4">{@render body()}</div>
-  </details>
+{#snippet integer(key: string, title: string, initial: string, min: number, max: number)}
+  <label>{title}
+    <input type="number" {min} {max} step="1" required value={draft.inputs[key] ?? config[key] ?? initial}
+      oninput={event => editInput(key, event.currentTarget)} />
+    <span class="hint">{min}–{max}</span>
+  </label>
 {/snippet}
 
 {#snippet toggle(key: string, title: string, initial: boolean, description: string, disabled = false)}
@@ -71,7 +63,7 @@
   <label>{title}
     <input {required} pattern={languages} spellcheck="false" placeholder={required ? 'Language codes' : 'Detect from metadata'}
       title="Enter comma-separated two- or three-letter ISO language codes, optionally with script or region."
-      value={unfinished[key] ?? config[key] ?? ''} oninput={event => editInput(key, event.currentTarget)} />
+      value={draft.inputs[key] ?? config[key] ?? ''} oninput={event => editInput(key, event.currentTarget)} />
     <span class="hint">{required ? 'Enter at least one' : 'Optional'} ISO language code. Separate with commas, e.g. en, fra, pt-BR. {required ? 'Use the unknown-language option for untagged tracks.' : 'Leave empty to use evidence from the source.'}</span>
   </label>
 {/snippet}
@@ -79,7 +71,9 @@
 {#snippet bypass(key: string, title: string)}
   <label>{title}
     <select value={config[key] ?? 'copy'} onchange={event => config[key] = event.currentTarget.value}>
-      <option value="copy">Copy original video</option><option value="reject">Reject file</option>
+      <option value="copy">Copy original video</option>
+      {#if key === 'hdr'}<option value="hdr10">Encode supported HDR10</option>{/if}
+      <option value="reject">Reject file</option>
     </select>
   </label>
 {/snippet}
@@ -91,47 +85,21 @@
   </label>
 {/snippet}
 
-{#snippet video()}
-  {#if profiles}
-    <VideoProfiles bind:profiles onchange={() => config.videoProfiles = JSON.stringify(profiles)} />
-  {:else}
-    <div class="error flex-wrap items-center">
-      The saved profiles cannot be edited in this version. Reset them to copy the original video.
-      <button type="button" class="btn small" onclick={() => { delete config.videoProfiles; profiles = readProfiles() }}>Reset profiles</button>
-    </div>
+{#snippet guard()}
+  <label>Codecs to copy instead of encoding
+    <input value={draft.inputs.skipCodecs ?? config.skipCodecs ?? ''} placeholder="No exclusions" spellcheck="false" pattern={codecNames}
+      title="Comma-separated FFprobe codec names (letters, digits or underscores, up to 64 characters each)"
+      oninput={event => editInput('skipCodecs', event.currentTarget)} />
+    <span class="hint">Use comma-separated FFprobe codec names such as h264 or hevc, not encoder names.</span>
+  </label>
+  {@render bypass('hdr', 'HDR video')}
+  {#if config.hdr === 'hdr10'}
+    <p class="notice">Requires a matching 10-bit SVT-AV1 profile and static 10-bit HDR10 with PQ, BT.2020 and limited range. Other HDR, including HLG, is copied. Dolby Vision has its own rule below.</p>
   {/if}
-  <div class="stack gap-3 border-t border-line pt-4">
-    <div>
-      <h3>Before encoding</h3>
-      <p class="hint mt-1">Bypass encoding for selected codecs. For HDR or unsafe sources such as interlaced video or video with transparency, copy the original video or stop the job.</p>
-    </div>
-    <label>Codecs to copy instead
-      <input value={unfinished.skipCodecs ?? config.skipCodecs ?? ''} placeholder="Leave empty for no exclusions" spellcheck="false" pattern={codecNames}
-        title="Comma-separated FFprobe codec names (letters, digits or underscores, up to 64 characters each)"
-        oninput={event => editInput('skipCodecs', event.currentTarget)} />
-      <span class="hint">Use comma-separated FFprobe codec names such as h264 or hevc, not encoder names.</span>
-    </label>
-    <div class="grid gap-3 sm:grid-cols-2">
-      {@render bypass('hdr', 'HDR video')}
-      {@render bypass('unsafeVideo', 'Other unsafe video')}
-    </div>
-  </div>
-  <div class="stack gap-3 border-t border-line pt-4">
-    <h3>After encoding</h3>
-    {@render toggle('smaller', 'Require smaller video', false, 'Compare the primary video’s encoded bytes only, not the total file size.')}
-    <div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        {@render threshold('meanSSIM', 'Minimum mean SSIM')}
-        {@render threshold('worstSSIM', 'Minimum worst-frame SSIM')}
-      </div>
-      <p class="hint mt-2">Structural similarity (SSIM) compares every frame with the source and adds processing time. Set each minimum independently from 0 (off) to 1 (identical). The mean covers the whole video; the worst frame is the lowest score.</p>
-    </div>
-    <label>If an encode misses a threshold
-      <select value={config.fallback ?? 'copy'} onchange={event => config.fallback = event.currentTarget.value}>
-        <option value="copy">Copy original video and keep other changes</option><option value="fail">Fail the job</option>
-      </select>
-    </label>
-  </div>
+  {@render bypass('dolbyVision', 'Dolby Vision')}
+  <p class="hint">Dolby Vision is never re-encoded, even with HDR10 encoding enabled.</p>
+  {@render bypass('unsafeVideo', 'Other unsafe video')}
+  <p class="hint">Applies to sources such as interlaced video or video with transparency.</p>
 {/snippet}
 
 {#snippet audio()}
@@ -150,23 +118,19 @@
     {@render toggle('keepUnknownAudio', 'Keep unknown audio languages', true, 'Include tracks without a reliable language tag.')}
     <p class="notice">If the filter would remove all source audio, the job fails instead of producing a silent file.</p>
   {/if}
-  <div class="stack gap-3 border-t border-line pt-4">
-    {@render toggle('stereoMix', 'Add stereo mixes', false, 'Keep each selected original. Add a separate stereo track for every non-stereo track, including mono.')}
-    {#if config.stereoMix === 'true'}
-      <div class="grid gap-3 sm:grid-cols-2">
-        <label>Stereo codec
-          <select value={config.mixCodec ?? 'aac'} onchange={event => config.mixCodec = event.currentTarget.value}>
-            <option value="aac">AAC</option><option value="libopus">Opus · libopus</option>
-          </select>
-        </label>
-        <label>Bitrate per mix (kb/s)
-          <input type="number" min="64" max="512" step="1" required value={unfinished.mixBitrate ?? config.mixBitrate ?? '160'}
-            oninput={event => editInput('mixBitrate', event.currentTarget)} />
-        </label>
-      </div>
-      <p class="hint">AAC offers broad playback support. Opus favors compression. Choose 64–512 kb/s; higher bitrates use more space.</p>
-    {/if}
-  </div>
+{/snippet}
+
+{#snippet stereo()}
+  {@render toggle('stereoMix', 'Add stereo mixes', false, 'Keep each selected original. Add a separate stereo track for every non-stereo track, including mono.')}
+  {#if config.stereoMix === 'true'}
+    <label>Stereo codec
+      <select value={config.mixCodec ?? 'aac'} onchange={event => config.mixCodec = event.currentTarget.value}>
+        <option value="aac">AAC</option><option value="libopus">Opus · libopus</option>
+      </select>
+    </label>
+    {@render integer('mixBitrate', 'Bitrate per mix (kb/s)', '160', 64, 512)}
+    <p class="hint">AAC offers broad playback support. Opus favors compression. Higher bitrates use more space.</p>
+  {/if}
 {/snippet}
 
 {#snippet subtitles()}
@@ -181,7 +145,7 @@
     {@render toggle('keepForced', 'Keep forced subtitles', false, 'Keep tracks marked forced even if their language is not selected.')}
   {/if}
   {#if config.subtitleMode !== 'none'}
-    <p class="hint">{mp4 ? 'MP4 uses mov_text subtitles. Incompatible tracks such as image subtitles can prevent the render.' : 'Keep subtitles as separate tracks, without burning them into the video.'}</p>
+    <p class="hint">Subtitles stay separate from the video. MP4 requires mov_text; image subtitles can prevent the render.</p>
   {/if}
 {/snippet}
 
@@ -197,12 +161,54 @@
   {@render toggle('extraVideo', 'Keep additional video', true, 'Copy video streams beyond the primary video without applying encoding profiles to them.')}
 {/snippet}
 
-<div class="render stack gap-2">
-  <p class="hint mb-1">Media render uses the source file only and combines these choices into one output. By default it keeps all tracks and copies the original video and audio. Published results stay in staging and cannot replace the source.</p>
-  {@render section(Film, 'Video', videoSummary(profiles), video)}
-  {@render section(AudioLines, 'Audio', audioSummary(config), audio)}
-  {@render section(Captions, 'Subtitles', subtitleSummary(config), subtitles)}
-  {@render section(Package, 'Container', `${mp4 ? 'MP4' : 'MKV'} · ${extras || 'No extras'}`, container)}
+<div class="render stack min-w-0 gap-4">
+  {#if processor === 'media.video'}
+    {#if draft.profiles}
+      <VideoProfiles bind:profiles={draft.profiles} onchange={() => config.videoProfiles = JSON.stringify(draft.profiles)} />
+    {:else}
+      <div class="error flex-wrap items-center">
+        The saved profiles cannot be edited in this version. Reset them to copy the original video.
+        <button type="button" class="btn small" onclick={() => { delete config.videoProfiles; draft.profiles = readProfiles() }}>Reset profiles</button>
+      </div>
+    {/if}
+  {:else if processor === 'media.guard'}
+    {@render guard()}
+  {:else if processor === 'media.size'}
+    {@render toggle('smaller', 'Require smaller video', false, 'Compare the primary video’s encoded bytes only, not the total file size. A video of equal size also fails this check.')}
+  {:else if processor === 'media.quality'}
+    {@render threshold('meanSSIM', 'Minimum mean SSIM')}
+    {@render threshold('worstSSIM', 'Minimum worst-frame SSIM')}
+    <p class="hint">Structural similarity (SSIM) compares every frame with the source and adds processing time. Set each minimum from 0 (off) to 1 (identical). The mean covers the whole video; the worst frame is the lowest score. All enabled checks must pass.</p>
+  {:else if processor === 'media.adaptive'}
+    {@render toggle('adaptive', 'Retry oversized video', false, 'Increase CRF to reduce size. Higher CRF can lower quality, and each retry encodes the video again.')}
+    {#if config.adaptive === 'true'}
+      <p class="notice">On this route, enable “Require smaller video” and set at least one SSIM minimum above 0 before muxing.</p>
+      {@render integer('crfStep', 'CRF increase per retry', '2', 1, 8)}
+      {@render integer('crfMax', 'Maximum retry CRF', '36', 1, 63)}
+      {@render integer('crfRetries', 'Retries after the first encode', '2', 1, 5)}
+      <p class="hint">Retries start from the matching profile’s CRF and never exceed the encoder limit (51 for H.264/H.265, 63 for AV1). If quality fails, stop immediately and use the fallback.</p>
+    {/if}
+  {:else if processor === 'media.audio'}
+    {@render audio()}
+  {:else if processor === 'media.stereo'}
+    {@render stereo()}
+  {:else if processor === 'media.subtitles'}
+    {@render subtitles()}
+  {:else if processor === 'media.sample'}
+    {@render integer('sampleStart', 'Source start (seconds)', '0', 0, 86400)}
+    {@render integer('sampleDuration', 'Sample duration (seconds)', '0', 0, 3600)}
+    <p class="hint">Set duration to 0 to process the entire source, ignoring the start time. Otherwise the output is a sample, not a full render. Cuts align to keyframes, so timing is approximate.</p>
+  {:else if processor === 'media.fallback'}
+    <label>If an encode fails a size or quality check
+      <select value={config.fallback ?? 'copy'} onchange={event => config.fallback = event.currentTarget.value}>
+        <option value="copy">Copy original video and keep other changes</option><option value="fail">Fail the job</option>
+      </select>
+    </label>
+    <p class="hint">Applies after any adaptive retries. It does not override source rejections.</p>
+  {:else if processor === 'media.render'}
+    <p class="hint">Combine the media settings on this route into one output from the source. With no settings, keep all tracks and copy the original video and audio.</p>
+    {@render container()}
+  {/if}
 </div>
 
 <style>

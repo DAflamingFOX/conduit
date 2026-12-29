@@ -64,7 +64,7 @@
       <span class="hint">{profiles.length} of {maxProfiles} profiles including fallback</span>
     </div>
   {/if}
-  <fieldset class="stack gap-3 rounded-xl border border-line bg-white p-3 sm:p-4" aria-label={fallback ? 'Fallback profile' : `Video profile ${i + 1}`}>
+  <fieldset class="@container stack min-w-0 gap-3 rounded-xl border border-line bg-white p-3" aria-label={fallback ? 'Fallback profile' : `Video profile ${i + 1}`}>
     <div class="row flex-wrap justify-between">
       {#if fallback}
         <h3>Fallback · always matches</h3>
@@ -77,7 +77,7 @@
         </div>
       {/if}
     </div>
-    <div class="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="grid items-start gap-3 @sm:grid-cols-2">
       {#if !fallback}
         <label>Dimension
           <select value={row.field} onchange={event => update(row, { field: event.currentTarget.value as VideoProfile['field'] })}>
@@ -91,7 +91,7 @@
         </label>
         {@render numberField(row, 'value', 'Threshold (px)', 1, 65535, '1–65,535 pixels')}
       {/if}
-      <label class={fallback ? 'xl:col-span-2' : ''}>Video codec
+      <label class={fallback ? '@sm:col-span-2' : ''}>Video codec
         <select value={row.codec} onchange={event => changeCodec(i, event.currentTarget.value as VideoProfile['codec'])}>
           {#each Object.entries(codecs) as [codec, name]}
             <option value={codec}>{codec === 'copy' ? 'Copy without encoding' : `${name} · ${codec}`}</option>
@@ -100,7 +100,7 @@
       </label>
     </div>
     {#if row.codec !== 'copy'}
-      <div class="grid items-start gap-3 border-t border-line pt-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div class="grid items-start gap-3 border-t border-line pt-3 @sm:grid-cols-2">
         <label>Encoder preset
           <select required value={row.preset} onchange={event => update(row, { preset: event.currentTarget.value })}>
             {#each svt ? svtPresets : presets as preset}<option value={preset}>{preset}</option>{/each}
@@ -113,7 +113,7 @@
           <select value={String(row.depth)} onchange={event => update(row, { depth: Number(event.currentTarget.value) })}>
             <option value="8">8-bit</option><option value="10">10-bit</option>
           </select>
-          <span class="hint">10-bit needs compatible playback.</span>
+          <span class="hint">{svt ? 'HDR10 encoding requires 10-bit and a guard that enables HDR10.' : '10-bit needs compatible playback.'}</span>
         </label>
         {#if svt}
           <label>SVT tune

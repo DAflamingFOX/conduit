@@ -3,8 +3,8 @@
   const presets = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
 </script>
 
-<div class="rounded-xl bg-slate-50 p-4">
-  <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+<div class="@container rounded-xl bg-slate-50 p-4">
+  <div class="grid gap-3 @sm:grid-cols-2">
     <label>Video codec
       <select bind:value={config.codec}>
         <option value="libx264">H.264 · libx264</option>

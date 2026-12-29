@@ -19,7 +19,10 @@ type renderConfig struct {
 	trackSettings
 	profiles                                   []videoProfile
 	skip                                       []string
-	hdr, unsafeVideo, fallback                 string
+	hdr, dolbyVision, unsafeVideo, fallback    string
+	sample                                     sampleSettings
+	adaptive                                   bool
+	crfStep, crfMax, crfRetries                int
 	smaller, attachments, chapters, extraVideo bool
 	mean, worst                                float64
 }
@@ -27,11 +30,21 @@ type renderConfig struct {
 var codecName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 func parseRender(config engine.Config) (renderConfig, error) {
+	c, err := parseOptions(config)
+	if err == nil && c.adaptive && (!c.smaller || (c.mean == 0 && c.worst == 0)) {
+		return c, errors.New("adaptive CRF requires smaller video and at least one positive SSIM minimum")
+	}
+	return c, err
+}
+
+func parseOptions(config engine.Config) (renderConfig, error) {
 	c := renderConfig{trackSettings: trackSettings{
 		Container: "mkv", AudioMode: "all", SubtitleMode: "all", KeepNative: true, KeepCommentary: true,
 		KeepUnknownAudio: true, KeepUnknownSubtitles: true, MixCodec: "aac", MixBitrate: 160,
-	}, hdr: "copy", unsafeVideo: "copy", fallback: "copy", chapters: true, extraVideo: true}
+	}, hdr: "copy", dolbyVision: "copy", unsafeVideo: "copy", fallback: "copy", chapters: true, extraVideo: true,
+		crfStep: 2, crfMax: 36, crfRetries: 2}
 	flags := map[string]*bool{
+		"adaptive":   &c.adaptive,
 		"keepNative": &c.KeepNative, "keepCommentary": &c.KeepCommentary, "keepUnknownAudio": &c.KeepUnknownAudio,
 		"stereoMix": &c.StereoMix, "keepUnknownSubtitles": &c.KeepUnknownSubtitles, "keepForced": &c.KeepForced,
 		"smaller": &c.smaller, "attachments": &c.attachments, "chapters": &c.chapters, "extraVideo": &c.extraVideo,
@@ -84,6 +97,25 @@ func parseRender(config engine.Config) (renderConfig, error) {
 			}
 		case "hdr":
 			c.hdr = v
+		case "dolbyVision":
+			c.dolbyVision = v
+		case "sampleStart", "sampleDuration", "crfStep", "crfMax", "crfRetries":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return c, fmt.Errorf("%s must be an integer", k)
+			}
+			switch k {
+			case "sampleStart":
+				c.sample.start = n
+			case "sampleDuration":
+				c.sample.duration = n
+			case "crfStep":
+				c.crfStep = n
+			case "crfMax":
+				c.crfMax = n
+			case "crfRetries":
+				c.crfRetries = n
+			}
 		case "unsafeVideo":
 			c.unsafeVideo = v
 		case "fallback":
@@ -111,7 +143,13 @@ func parseRender(config engine.Config) (renderConfig, error) {
 	if c.Container == "mp4" && c.attachments {
 		return c, errors.New("MP4 cannot store file attachments")
 	}
-	if (c.hdr != "copy" && c.hdr != "reject") || (c.unsafeVideo != "copy" && c.unsafeVideo != "reject") {
+	if c.sample.start < 0 || c.sample.start > 86400 || c.sample.duration < 0 || c.sample.duration > 3600 {
+		return c, errors.New("sample start must be 0–86400 seconds and length 0–3600 seconds")
+	}
+	if c.crfStep < 1 || c.crfStep > 8 || c.crfMax < 1 || c.crfMax > 63 || c.crfRetries < 1 || c.crfRetries > 5 {
+		return c, errors.New("adaptive CRF requires a step of 1–8, ceiling of 1–63 and 1–5 retries")
+	}
+	if (c.hdr != "copy" && c.hdr != "reject" && c.hdr != "hdr10") || (c.dolbyVision != "copy" && c.dolbyVision != "reject") || (c.unsafeVideo != "copy" && c.unsafeVideo != "reject") {
 		return c, errors.New("unsupported video must be copied or rejected")
 	}
 	if c.fallback != "copy" && c.fallback != "fail" {
@@ -144,6 +182,18 @@ func (render) Describe(config engine.Config, _ string) (engine.Spec, error) {
 		}
 		spec.Requires = append(spec.Requires, encoderCapability(codec))
 	}
+	if c.sample.duration > 0 && !slices.Contains(spec.Requires, encoderCapability("ass")) {
+		spec.Requires = append(spec.Requires, encoderCapability("ass"))
+	}
+	for _, key := range []string{"adaptive", "crfStep", "crfMax", "crfRetries", "sampleStart", "sampleDuration", "dolbyVision"} {
+		if _, ok := config[key]; ok {
+			spec.Requires = append(spec.Requires, "media.render.v2")
+			break
+		}
+	}
+	if c.hdr == "hdr10" && !slices.Contains(spec.Requires, "media.render.v2") {
+		spec.Requires = append(spec.Requires, "media.render.v2")
+	}
 	return spec, nil
 }
 
@@ -159,15 +209,19 @@ func (c renderConfig) video(v *stream) (videoProfile, error) {
 	if profile.Codec == "copy" {
 		return profile, nil
 	}
-	// Preserve information that a progressive SDR 4:2:0 encoder cannot carry.
-	hdr := v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" || v.Primaries == "bt2020"
+	dr := dynamicRange(v)
+	if dr == "Dolby Vision" {
+		if c.dolbyVision == "reject" {
+			return videoProfile{}, errors.New("Dolby Vision rejected by workflow")
+		}
+		return copyVideo, nil
+	}
+	hdr := dr != "SDR"
 	unsafe := v.Width%2 != 0 || v.Height%2 != 0 || (v.PixFmt != "yuv420p" && v.PixFmt != "yuv420p10le") ||
 		(v.FieldOrder != "" && v.FieldOrder != "unknown" && v.FieldOrder != "progressive") ||
 		(profile.Codec == "libsvtav1" && (v.Width < 64 || v.Height < 64))
 	for _, side := range v.SideData {
 		switch side.Type {
-		case "Mastering display metadata", "Content light level metadata", "DOVI configuration record":
-			hdr = true
 		case "Display Matrix", "Stereo 3D":
 			unsafe = true
 		}
@@ -178,7 +232,8 @@ func (c renderConfig) video(v *stream) (videoProfile, error) {
 	if unsafe && c.unsafeVideo == "reject" {
 		return videoProfile{}, errors.New("unsupported picture format rejected by workflow")
 	}
-	if hdr || unsafe {
+	encodeHDR := dr == "HDR10" && c.hdr == "hdr10" && profile.Codec == "libsvtav1" && profile.Depth == 10 && v.PixFmt == "yuv420p10le"
+	if (hdr && !encodeHDR) || unsafe {
 		return copyVideo, nil
 	}
 	return profile, nil

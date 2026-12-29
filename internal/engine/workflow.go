@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -49,6 +48,8 @@ type Step struct {
 	Config    Config      `json:"config"`
 	When      []Condition `json:"when"`
 	Publish   bool        `json:"publish"`
+	Then      []Step      `json:"then,omitempty"`
+	Else      []Step      `json:"else,omitempty"`
 }
 
 type Workflow struct {
@@ -75,6 +76,7 @@ type Task struct {
 	Metadata      Metadata
 	Config        Config
 	Progress      func(float64) // fraction in [0,1]
+	Status        func(string)  // optional detail shown with subsequent progress
 }
 
 type Processor interface {
@@ -126,7 +128,7 @@ func checkConditions(rules []Condition) error {
 		}
 		switch r.Op {
 		case "eq", "ne", "contains", "exists":
-		case "gt", "lt":
+		case "gt", "lt", "gte", "lte":
 			if _, ok := number(r.Value); !ok {
 				return fmt.Errorf("%s requires a number", r.Op)
 			}
@@ -150,10 +152,11 @@ func matches(meta Metadata, rules []Condition) bool {
 			ok = value != r.Value
 		case "contains":
 			ok = strings.Contains(value, r.Value)
-		case "gt", "lt":
+		case "gt", "lt", "gte", "lte":
 			n, valid := number(value)
 			cutoff, _ := number(r.Value)
-			ok = valid && ((r.Op == "gt" && n > cutoff) || (r.Op == "lt" && n < cutoff))
+			ok = valid && ((r.Op == "gt" && n > cutoff) || (r.Op == "lt" && n < cutoff) ||
+				(r.Op == "gte" && n >= cutoff) || (r.Op == "lte" && n <= cutoff))
 		case "exists":
 		default:
 			return false
@@ -166,40 +169,18 @@ func matches(meta Metadata, rules []Condition) bool {
 }
 
 func (r Registry) ValidateWorkflow(w Workflow) error {
-	if strings.TrimSpace(w.Name) == "" || len(w.Name) > 100 || len(w.Steps) == 0 || len(w.Steps) > 32 {
-		return errors.New("provide a workflow name (1–100 bytes) and 1–32 steps")
+	if strings.TrimSpace(w.Name) == "" || len(w.Name) > 100 || len(w.Steps) == 0 {
+		return errors.New("provide a workflow name (1–100 bytes) and at least one node")
 	}
 	if err := checkConditions(w.Rules); err != nil {
 		return err
 	}
-	extensions := map[string]string{"source": ""}
-	published := false
-	for _, s := range w.Steps {
-		if _, exists := extensions[s.ID]; exists || !stepID.MatchString(s.ID) {
-			return fmt.Errorf("invalid or duplicate step ID %q", s.ID)
-		}
-		ext, ok := extensions[s.Input]
-		if !ok {
-			return fmt.Errorf("%s: input must be source or an earlier step", s.ID)
-		}
-		processor, ok := r[s.Processor]
-		if !ok {
-			return fmt.Errorf("unknown processor %q", s.Processor)
-		}
-		if err := checkConditions(s.When); err != nil {
-			return err
-		}
-		spec, err := processor.Describe(s.Config, ext)
-		if err != nil {
-			return fmt.Errorf("%s: %w", s.ID, err)
-		}
-		if spec.SourceOnly && s.Input != "source" {
-			return fmt.Errorf("%s must use the source file", s.ID)
-		}
-		extensions[s.ID] = spec.Extension
-		published = published || s.Publish
+	g := graph{registry: r, validating: true, ids: map[string]bool{"source": true}}
+	g.needsGraph = slices.ContainsFunc(w.Steps, func(s Step) bool { return r[s.Processor] == nil })
+	if _, err := g.walk(w.Steps, []settings{nil}, map[string]string{"source": ""}, 0); err != nil {
+		return err
 	}
-	if !published {
+	if !g.published {
 		return errors.New("publish at least one output")
 	}
 	return nil
@@ -210,35 +191,15 @@ func (r Registry) Plan(w Workflow, libraryID int64, meta Metadata) (Plan, error)
 	if (w.LibraryID != 0 && w.LibraryID != libraryID) || !matches(meta, w.Rules) {
 		return nil, ErrNotApplicable
 	}
-	exts := map[string]string{"source": meta["file.ext"]}
-	var plan Plan
-	published := false
-	for _, s := range w.Steps {
-		ext, active := exts[s.Input]
-		if !active || !matches(meta, s.When) {
-			continue
-		}
-		processor, ok := r[s.Processor]
-		if !ok || !stepID.MatchString(s.ID) || s.ID == "source" {
-			return nil, fmt.Errorf("invalid processor or step: %s", s.ID)
-		}
-		spec, err := processor.Describe(s.Config, ext)
-		if err != nil {
-			return nil, err
-		}
-		if spec.SourceOnly && s.Input != "source" {
-			return nil, fmt.Errorf("%s must use the source file", s.ID)
-		}
-		op := Operation{Step: s, Spec: spec}
-		if filepath.Base(op.Filename()) != op.Filename() {
-			return nil, errors.New("invalid output filename")
-		}
-		plan = append(plan, op)
-		exts[s.ID] = spec.Extension
-		published = published || s.Publish
+	g := graph{registry: r, meta: meta, ids: map[string]bool{"source": true}}
+	if _, err := g.walk(w.Steps, []settings{nil}, map[string]string{"source": meta["file.ext"]}, 0); err != nil {
+		return nil, err
 	}
-	if !published {
+	if !g.published {
 		return nil, ErrNotApplicable
 	}
-	return plan, nil
+	if g.needsGraph {
+		g.plan[0].Requires = append(slices.Clip(g.plan[0].Requires), "flow.graph")
+	}
+	return g.plan, nil
 }

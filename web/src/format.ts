@@ -24,7 +24,18 @@ export const processors: Record<Processor, string> = {
   'file.gzip': 'Compress with Gzip',
   'media.transcode': 'Transcode video',
   'media.thumbnail': 'Create thumbnail',
-  'media.render': 'Media render',
+  'flow.branch': 'Branch',
+  'media.video': 'Video profiles',
+  'media.guard': 'Video safeguards',
+  'media.size': 'Size check',
+  'media.quality': 'Quality check',
+  'media.adaptive': 'Adaptive CRF',
+  'media.audio': 'Audio tracks',
+  'media.stereo': 'Stereo mixes',
+  'media.subtitles': 'Subtitles',
+  'media.sample': 'Sample clip',
+  'media.fallback': 'Encode fallback',
+  'media.render': 'Mux & publish',
 }
 
 export function isProcessor(name: string): name is Processor {

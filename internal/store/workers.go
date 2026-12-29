@@ -198,6 +198,9 @@ func (s *Store) Execution(r protocol.Report) (Execution, error) {
 }
 
 func (s *Store) Finish(r protocol.Report, outputs []Artifact) error {
+	if len(r.Step) > 128 {
+		return ErrInvalid
+	}
 	if len(outputs) == 0 && r.Error == "" {
 		return fmt.Errorf("%w: no artifacts or failure reported", ErrInvalid)
 	}
@@ -221,7 +224,7 @@ func (s *Store) Finish(r protocol.Report, outputs []Artifact) error {
 		if status == "failed" {
 			return changed(tx.Exec(`UPDATE jobs SET status='failed',finished=?,error=? WHERE id=?`, now, r.Error, id))
 		}
-		if err := changed(tx.Exec(`UPDATE jobs AS j SET status='succeeded',finished=?,progress=1 WHERE id=? AND EXISTS(SELECT 1 FROM files WHERE id=j.file_id AND present AND revision=j.revision)`, now, id)); err != nil {
+		if err := changed(tx.Exec(`UPDATE jobs AS j SET status='succeeded',finished=?,progress=1,step=coalesce(nullif(?,''),step) WHERE id=? AND EXISTS(SELECT 1 FROM files WHERE id=j.file_id AND present AND revision=j.revision)`, now, r.Step, id)); err != nil {
 			return err
 		}
 		for _, out := range outputs {

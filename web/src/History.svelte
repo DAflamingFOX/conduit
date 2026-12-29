@@ -57,6 +57,7 @@
                   <button class="btn small" disabled={app.pending.has(`job:${job.id}`)} onclick={() => retryJob(job.id)}><RotateCcw />Retry job</button>
                 {/if}
               </div>
+              {#if job.step}<p class="hint break-path">Last step: {job.step}</p>{/if}
               {#if job.error}<p class="error">{job.error}</p>{/if}
               <section>
                 <h3 class="mb-2">Attempts <span class="tag">{job.attempts.length}</span></h3>

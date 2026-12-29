@@ -97,7 +97,7 @@ jobs:
           curl -fsS http://127.0.0.1:8080/healthz
           for attempt in {1..30}; do
             if curl -fsS http://127.0.0.1:8080/api/state | jq -e \
-              'any(.workers[]; .online and ((["media.transcode","media.render","encoder:libx264","encoder:libx265","encoder:libsvtav1","encoder:aac","encoder:ass","encoder:mov_text","encoder:libopus","filter:ssim"] - .capabilities) | length == 0))'; then
+              'any(.workers[]; .online and ((["flow.graph","media.transcode","media.render","media.render.v2","encoder:libx264","encoder:libx265","encoder:libsvtav1","encoder:aac","encoder:ass","encoder:mov_text","encoder:libopus","filter:ssim"] - .capabilities) | length == 0))'; then
               exit 0
             fi
             sleep 1

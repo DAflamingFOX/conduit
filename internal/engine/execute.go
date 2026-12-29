@@ -15,12 +15,16 @@ func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		label := op.ID
 		t := Task{
 			Input: paths[op.Input], Output: filepath.Join(dir, op.Filename()),
 			Original: op.Input == "source", Config: op.Config, Metadata: meta,
+			Status: func(detail string) {
+				label = op.ID + " · " + detail
+			},
 			Progress: func(f float64) {
 				if !math.IsNaN(f) {
-					progress(op.ID, (float64(i)+min(1, max(0, f)))/float64(len(p)))
+					progress(label, (float64(i)+min(1, max(0, f)))/float64(len(p)))
 				}
 			},
 		}

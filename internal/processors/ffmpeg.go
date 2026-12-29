@@ -17,6 +17,7 @@ type stats struct {
 
 type encode struct {
 	output     *os.File
+	seek       int // source sample start, seconds
 	options    []string
 	autorotate bool
 	sparse     bool // subtitle tracks and font attachments may have no packets
@@ -40,6 +41,9 @@ func ffmpeg(ctx context.Context, in *os.File, enc *encode) (stats, error) {
 	}
 	if enc == nil || !enc.autorotate {
 		args = append(args, "-noautorotate")
+	}
+	if enc != nil && enc.seek > 0 {
+		args = append(args, "-ss", strconv.Itoa(enc.seek))
 	}
 	args = append(args, inputArgs()...)
 	args = append(args, "-map", "0:V:0", "-threads:v", "2", "-threads:a", "1")

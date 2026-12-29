@@ -1,208 +1,378 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
-  import { ArrowDown, ArrowLeft, ArrowUp, Info, Plus, Save, Trash2 } from '@lucide/svelte'
+  import { tick, untrack } from 'svelte'
+  import {
+    ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, FileInput, Film, GitBranch, Info, LocateFixed,
+    Move, Plus, Save, Trash2, Workflow as WorkflowIcon,
+  } from '@lucide/svelte'
   import { action, api, app } from './api.svelte'
-  import { isProcessor, processorName, processors } from './format'
+  import { isProcessor, processorName } from './format'
   import { readProfiles } from './render'
-  import type { Condition, Processor, Snapshot, Step, Workflow } from './types'
+  import type { Condition, Processor, Snapshot, Workflow } from './types'
+  import {
+    changeFileProcessor, conditions, Draft, fileProcessors, inputs, isFile, maxDepth, maxNodes, mediaChain,
+    moveNode, positions, serialize, settings, type Node, type Position, type Slot,
+  } from './workflow'
   import Conditions from './Conditions.svelte'
+  import Dialog from './Dialog.svelte'
   import Transcode from './Transcode.svelte'
   import MediaRender from './MediaRender.svelte'
+  import WorkflowGraph, { nodeIcon } from './WorkflowGraph.svelte'
 
   let { data, section }: { data: Snapshot; section: string } = $props()
-  // Keep a private versioned draft. Refreshes must never rebase unsaved changes.
+  // Refreshes never rebase a private draft onto a newer workflow version.
   const original = untrack(() => data.workflows.find(w => w.id === Number(section)))
-  const existing = original?.steps ?? []
+  const draft = new Draft()
+  let steps = $state(draft.open(original?.steps ?? []))
   let name = $state(original?.name ?? '')
   let libraryId = $state(original?.libraryId ?? 0)
   let automatic = $state(original?.automatic ?? false)
   let rules = $state<Condition[]>(structuredClone(original?.rules ?? []))
+  let selected = $state(0)
+  let moving = $state(false)
+  let removing = $state(false)
+  let target = $state.raw<Slot>()
   let error = $state('')
-  let nextKey = existing.length + 1
+  let graph = $state<WorkflowGraph>()!
+  let graphPanel = $state<HTMLElement>()!
+  let inspector = $state<HTMLElement>()!
+  let nameField = $state<HTMLInputElement>()!
 
-  // Dependencies use stable numeric keys while IDs are being edited. Zero is the source.
-  interface DraftStep extends Omit<Step, 'input'> {
-    key: number
-    input: number
-    drafts?: Partial<Record<Processor, Step['config']>>
-  }
-  function newStep(): DraftStep {
-    const key = nextKey++
-    return { key, id: `step${key}`, processor: 'file.copy', input: 0, publish: true, when: [], config: {} }
-  }
-  let steps = $state<DraftStep[]>(original ? existing.map((step, index) => {
-    const draft = structuredClone(step)
-    draft.config ??= {}
-    draft.when ??= []
-    const render = step.processor === 'media.render'
-    if (render && draft.config.container === 'mp4' && draft.config.attachments === 'true') draft.config.attachments = 'false'
-    const input = render ? 0 : existing.findIndex(other => other.id === step.input) + 1
-    return { ...draft, key: index + 1, input }
-  }) : [newStep()])
-
-  const busy = $derived(app.pending.has('workflow'))
-  const unsupported = $derived(steps.some(step => !isProcessor(step.processor)))
-  const hasVideo = $derived(steps.some(step => isProcessor(step.processor) && step.processor.startsWith('media.')))
+  const rows = $derived(positions(steps))
+  const current = $derived(rows.find(p => p.node.key === selected))
+  const title = $derived(current ? processorName(current.node.processor) : 'Source file')
+  const Icon = $derived(current ? nodeIcon(current.node.processor) : FileInput)
+  const published = $derived(rows.filter(p => p.node.publish).length)
+  const hasMedia = $derived(rows.some(p => p.node.processor.startsWith('media.')))
   const videoRule = $derived(rules.some(rule => rule.field === 'media.videoCodec'))
-  const published = $derived(steps.filter(step => step.publish).length)
-  const current = $derived(data.workflows.find(w => w.id === original?.id))
-  const stale = $derived(original && original.version !== current?.version)
-
-  function selectProcessor(step: DraftStep, processor: string) {
-    if (!isProcessor(processor)) return
-    if (isProcessor(step.processor)) {
-      step.drafts ??= {}
-      step.drafts[step.processor] = step.config
-    }
-    step.processor = processor
-    if (processor === 'media.render') step.input = 0
-    step.config = step.drafts?.[processor] ?? (processor === 'media.transcode'
-      ? { codec: 'libx264', crf: '23', preset: 'medium', container: 'mp4' } : {})
-    if (processor.startsWith('media.') && !videoRule && !original && steps.length === 1) addVideoRule()
-  }
+  const inUse = $derived(selected && rows.some(p => p.node.input === selected))
+  const busy = $derived(app.pending.has('workflow'))
+  const stale = $derived(original && original.version !== data.workflows.find(w => w.id === original.id)?.version)
+  const full = $derived(rows.length >= maxNodes)
 
   function addVideoRule() {
     rules.push({ field: 'media.videoCodec', op: 'exists', value: '' })
   }
 
-  function move(index: number, offset: number) {
-    const [step] = steps.splice(index, 1)
-    steps.splice(index + offset, 0, step)
+  async function select(key: number, showInspector = true) {
+    selected = key
+    moving = false
+    if (current) current.node.opened = true
+    await tick()
+    graph.reveal(key)
+    inspector.scrollTop = 0
+    if (showInspector && inspector.getBoundingClientRect().top > graphPanel.getBoundingClientRect().bottom - 1) {
+      inspector.scrollIntoView({ block: 'start' })
+    }
   }
 
-  function conditions(items: Condition[]) {
-    return items.map(({ field, op, value }) => ({ field, op, value: op === 'exists' ? '' : value }))
+  function showGraph() {
+    graphPanel.scrollIntoView({ block: 'start' })
+    graph.reveal(selected)
+  }
+
+  function insert(slot: Slot) {
+    error = ''
+    if (moving && current) {
+      move(current, slot)
+    } else {
+      target = slot
+    }
+  }
+
+  function add(processors: Processor[], slot = target!) {
+    target = undefined
+    const ids = new Set(rows.map(p => p.node.id))
+    const nodes = processors.map(processor => draft.create(processor, ids))
+    if (!original && !steps.length && !rules.length && processors.some(p => p.startsWith('media.'))) addVideoRule()
+    slot.lane.splice(slot.index, 0, ...nodes)
+    select(nodes[0].key)
+  }
+
+  function move(from: Position, to: Slot) {
+    error = moveNode(steps, from, to)
+    if (!error) select(from.node.key, false)
+  }
+
+  function remove(pos: Position) {
+    const { lane, index, parent, node } = pos
+    if (!removing && (node.then.length || node.else.length)) {
+      removing = true
+      return
+    }
+    removing = false
+    error = ''
+    lane.splice(index, 1)
+    select(lane[index]?.key ?? lane[index - 1]?.key ?? parent?.node.key ?? 0, false)
+  }
+
+  function issue(message: string, node?: Node) {
+    error = message
+    if (node) select(node.key)
+    else graphPanel.scrollIntoView({ block: 'start' })
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
-    if (!published || unsupported || stale || busy) return
+    if (busy || stale) return
     error = ''
-    for (const step of steps) {
-      if (step.processor === 'media.render' && !readProfiles(step.config.videoProfiles)) {
-        error = `Reset the unreadable video profiles in ${step.id} before saving.`
-        return
-      }
+    moving = false
+    if (!name.trim() || new TextEncoder().encode(name.trim()).length > 100) {
+      error = 'Enter a workflow name of 1–100 bytes.'
+      nameField.focus()
+      return
     }
-    const ids = new Map(steps.map(step => [step.key, step.id]))
+    // Hidden inspectors retain unfinished edits. Reveal the first invalid control
+    // before asking the browser to explain it, even on an unselected branch.
+    const invalid = (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement | HTMLSelectElement>('input:invalid, select:invalid')
+    if (invalid) {
+      const key = invalid.closest<HTMLElement>('[data-inspector]')?.dataset.inspector
+      if (key !== undefined) await select(Number(key))
+      error = `Check the highlighted field${key !== undefined ? ` in ${current?.node.id || 'Source file'}` : ''}.`
+      invalid.reportValidity()
+      return
+    }
+    if (!published) return issue('Publish at least one output. Add a file or mux node, then enable Publish output.')
+    if (rows.length > maxNodes) return issue(`Remove nodes to bring this workflow within the ${maxNodes}-node limit.`)
+    const ids = new Set(['source'])
+    for (const pos of rows) {
+      const node = pos.node
+      if (ids.has(node.id)) return issue('Each node needs a unique ID. “source” is reserved.', node)
+      ids.add(node.id)
+      if (!isProcessor(node.processor)) return issue('Replace the unavailable processor or delete this node.', node)
+      if (node.processor === 'flow.branch' && !node.when.length) return issue('A branch requires at least one condition.', node)
+      if (node.processor === 'media.video' && !readProfiles(node.config.videoProfiles)) return issue('Reset the unreadable video profiles before saving.', node)
+      if (node.input && !inputs(pos).some(n => n.key === node.input)) return issue('Select the source or an earlier result on this route.', node)
+    }
     const workflow = {
       ...(original && { id: original.id, version: original.version }),
-      name: name.trim(), libraryId, automatic, rules: conditions(rules),
-      steps: steps.map(({ id, processor, input, config, when, publish }) => ({
-        id, processor, input: input === 0 ? 'source' : ids.get(input), config, when: conditions(when), publish,
-      })),
+      name: name.trim(), libraryId, automatic, rules: conditions(rules), steps: serialize(steps, rows),
     }
     const ok = await action('workflow', () => api<Workflow>('/workflows', workflow),
-      original ? 'New workflow version saved.' : 'Workflow created.', text => error = text)
+      original ? 'New workflow version saved.' : 'Workflow created.',
+      text => issue(text, rows.find(p => text.startsWith(`${p.node.id}:`))?.node))
     if (ok) location.hash = 'workflows'
   }
 </script>
+
+{#snippet choice(processor: Processor, disabled = false)}
+  {const Choice = $derived(nodeIcon(processor))}
+  <button class="btn justify-start text-left" type="button" {disabled} onclick={() => add([processor])}>
+    <Choice class="text-accent" />{processorName(processor)}
+  </button>
+{/snippet}
 
 <a href="#workflows" class="link mb-4"><ArrowLeft size={15} />Workflows</a>
 {#if section !== 'new' && !original}
   <p class="error">This workflow is not available. It may have been archived.</p>
 {:else}
-  <h1>{original ? 'Edit workflow' : 'New workflow'}</h1>
-  <p class="mt-1 mb-6 text-muted">{original ? `Editing v${original.version}. Saving creates a new version without changing existing jobs.` : 'Set file requirements and build a sequence of processing steps.'}</p>
-  <form class="max-w-5xl" onsubmit={save}>
-    <fieldset class="stack" disabled={busy}>
-      <section class="panel pad stack">
-        <div class="grid gap-4 sm:grid-cols-2">
-          <label>Workflow name<input required maxlength="100" placeholder="Archive originals" bind:value={name} /></label>
-          <label>Library
-            <select bind:value={libraryId}>
-              <option value={0}>All libraries</option>
-              {#if libraryId && !data.libraries.some(l => l.id === libraryId)}<option value={libraryId} disabled>Removed library</option>{/if}
-              {#each data.libraries as library}<option value={library.id}>{library.name}</option>{/each}
-            </select>
-          </label>
-        </div>
+  <form onsubmit={save} oninput={() => error = ''} novalidate>
+    <datalist id="dynamic-ranges">
+      {#each ['SDR', 'HDR10', 'Dolby Vision', 'HLG', 'HDR'] as range}<option value={range}></option>{/each}
+    </datalist>
+    <fieldset class="stack min-w-0" disabled={busy}>
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <label class="check"><input type="checkbox" bind:checked={automatic} />Run automatically on scan</label>
-          <p class="hint mt-1 ml-6">{automatic ? 'Matching file revisions are queued on scan for this workflow version.' : 'Manual only. Choose files from Libraries to run this workflow.'}</p>
+          <h1>{original ? 'Edit workflow' : 'New workflow'}</h1>
+          <p class="hint mt-1">{original ? `Editing v${original.version}. Saving creates a new version without changing existing jobs.` : 'Connect nodes to process a file. Select Source file to set matching rules.'}</p>
         </div>
-      </section>
-      <section class="panel pad stack gap-3">
-        <div><h2>Matching rules</h2>
-          <p class="hint mt-1">All rules must match, even for manual jobs. Leave empty to match all files. Text is case-sensitive; include the dot in extensions.</p>
-        </div>
-        <Conditions bind:rules />
-        {#if hasVideo}
-          <div class="notice flex-wrap"><Info size={17} />
-            {#if videoRule}The video codec rule limits this workflow to files with detected video.
-            {:else}Require a video codec to avoid sending non-video files to media steps.
-              <button type="button" class="link" onclick={addVideoRule}>Add video rule</button>
-            {/if}
-          </div>
-        {/if}
-      </section>
-      <div class="mt-2">
-        <h2>Processing steps</h2>
-        <p class="hint mt-1">Steps run in order. Use the source file or an earlier result. Steps that depend on a skipped result are skipped too.</p>
-      </div>
-      {#each steps as step, i (step.key)}
-        {const inUse = $derived(steps.some(other => other.input === step.key))}
-        {const invalidId = $derived(step.id === 'source' || steps.some(other => other.key !== step.key && other.id === step.id))}
-        <section class="panel">
-          <div class="panel-head py-3">
-            <h3 class="row"><span class="tile size-7 rounded-lg text-[13px]">{i + 1}</span>{processorName(step.processor)}</h3>
-            <div class="flex gap-1">
-              <button type="button" class="icon-btn" aria-label="Move step {i + 1} up" title="Move up" disabled={i === 0 || step.input === steps[i - 1]?.key} onclick={() => move(i, -1)}><ArrowUp /></button>
-              <button type="button" class="icon-btn" aria-label="Move step {i + 1} down" title="Move down" disabled={i === steps.length - 1 || steps[i + 1]?.input === step.key} onclick={() => move(i, 1)}><ArrowDown /></button>
-              <button type="button" class="icon-btn danger" aria-label="Remove step {i + 1}" title="Remove step" disabled={inUse || steps.length === 1} onclick={() => steps.splice(i, 1)}><Trash2 /></button>
-            </div>
-          </div>
-          <div class="pad stack gap-4">
-            <div class="grid gap-3 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)]">
-              <label>Step ID
-                <input required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\-]*" title="Start with a letter, followed by letters, numbers, hyphens or underscores" bind:value={step.id} spellcheck="false" />
-              </label>
-              <label>Processor
-                <select value={step.processor} onchange={event => selectProcessor(step, event.currentTarget.value)}>
-                  {#if !isProcessor(step.processor)}<option value={step.processor} disabled>Unknown processor</option>{/if}
-                  {#each Object.entries(processors) as [value, title]}<option {value}>{title}</option>{/each}
-                </select>
-              </label>
-              <label>Input
-                <select bind:value={step.input} disabled={step.processor === 'media.render'}>
-                  <option value={0}>Source file</option>
-                  {#each steps.slice(0, i) as earlier}<option value={earlier.key}>{earlier.id} · {processorName(earlier.processor)}</option>{/each}
-                </select>
-              </label>
-            </div>
-            {#if invalidId}<p class="error">Each step needs a unique ID. “source” is reserved.</p>{/if}
-            {#if inUse}<p class="hint">Another step uses this output. Change its input before removing or moving this step past it.</p>{/if}
-            {#if !isProcessor(step.processor)}
-              <p class="error">This processor is no longer available. Choose another processor to replace its settings or remove this step before saving.</p>
-            {:else if step.processor === 'media.transcode'}
-              <Transcode bind:config={step.config} />
-            {:else if step.processor === 'media.render'}
-              <MediaRender bind:config={step.config} />
-            {/if}
-            <div>
-              <label class="check"><input type="checkbox" bind:checked={step.publish} />Publish output</label>
-              <p class="hint mt-1 ml-6">{step.publish ? 'Keep this result in /staging as an artifact.' : 'Use as an intermediate result only.'}</p>
-            </div>
-            <div class="grid gap-2 border-t border-line pt-4">
-              <p class="hint">{step.when.length ? 'Run only if all these source conditions match.' : 'No additional conditions for this step.'}</p>
-              <Conditions bind:rules={step.when} step />
-            </div>
-          </div>
-        </section>
-      {/each}
-      <button class="btn justify-self-start" type="button" disabled={steps.length >= 32} onclick={() => steps.push(newStep())}><Plus />Add step</button>
-      {#if !published}<p class="error" role="alert">Publish at least one output.</p>{/if}
-      {#if stale}<p class="error" role="alert">This workflow has changed or been archived. Reopen it from Workflows to edit the latest version.</p>{/if}
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
-        <span class="hint">{steps.length} of 32 steps · {published} published</span>
         <div class="actions">
           <a href="#workflows" class="btn">Cancel</a>
-          <button class="btn primary" disabled={!published || unsupported || stale || !name.trim() || steps.some(step => step.id === 'source') || new Set(steps.map(step => step.id)).size !== steps.length}>
-            <Save />{busy ? 'Saving…' : original ? 'Save new version' : 'Create workflow'}
-          </button>
+          <button type="submit" class="btn primary" disabled={stale}><Save />{busy ? 'Saving…' : original ? 'Save new version' : 'Create workflow'}</button>
         </div>
+      </div>
+      <section class="panel grid min-w-0 items-center gap-4 p-4 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_auto]">
+        <label>Workflow name<input required maxlength="100" placeholder="Archive originals" bind:this={nameField} bind:value={name} /></label>
+        <label>Library
+          <select bind:value={libraryId}>
+            <option value={0}>All libraries</option>
+            {#if libraryId && !data.libraries.some(l => l.id === libraryId)}<option value={libraryId} disabled>Removed library</option>{/if}
+            {#each data.libraries as library}<option value={library.id}>{library.name}</option>{/each}
+          </select>
+        </label>
+        <div class="sm:col-span-2 xl:col-span-1">
+          <label class="check"><input type="checkbox" bind:checked={automatic} />Run automatically on scan</label>
+          <p class="hint mt-1 ml-6">{automatic ? 'Queue matching revisions on scan.' : 'Run manually from Libraries.'}</p>
+        </div>
+      </section>
+      {#if draft.expanded}
+        <p class="notice"><Info size={17} />Your render settings are now separate nodes. The saved version stays unchanged until you save a new one.</p>
+      {/if}
+      {#if stale}<p class="error" role="alert">This workflow has changed or been archived. Reopen it from Workflows to edit the latest version.</p>{/if}
+      <div class="workspace">
+        <section class="panel graph" bind:this={graphPanel}>
+          <div class="stack gap-2 border-b border-line p-3.5">
+            <div class="row flex-wrap justify-between gap-2">
+              <h2 class="row gap-2"><WorkflowIcon size={17} />Graph</h2>
+              <span class="hint">{rows.length} / {maxNodes} nodes · {published} published</span>
+              <button type="button" class="btn small" disabled={full || moving} onclick={() => insert({ lane: steps, index: steps.length, depth: 0 })}><Plus />Add node</button>
+            </div>
+            {#if moving}
+              <div class="notice items-center justify-between py-2" role="status">
+                Select a connection to move “{current?.node.id}” here.
+                <button type="button" class="link" onclick={() => moving = false}>Cancel</button>
+              </div>
+            {:else}
+              <div class="row gap-1">
+                <select aria-label="Jump to node" value={selected} onchange={event => select(Number(event.currentTarget.value))}>
+                  <option value={0}>Source file · Matching rules</option>
+                  {#each rows as pos (pos.node.key)}
+                    <option value={pos.node.key}>{'— '.repeat(pos.depth)}{pos.parent ? (pos.parent.node.then === pos.lane ? 'Yes: ' : 'No: ') : ''}{pos.node.id} · {processorName(pos.node.processor)}</option>
+                  {/each}
+                </select>
+                <button class="icon-btn" type="button" title="Center selected node" aria-label="Center selected node" onclick={() => graph.reveal(selected)}><LocateFixed /></button>
+              </div>
+            {/if}
+            {#if error}<p class="error" role="alert">{error}</p>{/if}
+          </div>
+          <WorkflowGraph bind:this={graph} {steps} {rows} {selected} {moving} {select} {insert} ruleCount={rules.length}
+            template={() => add(mediaChain, { lane: steps, index: 0, depth: 0 })} />
+        </section>
+
+        <section class="panel inspector" bind:this={inspector} aria-label="Node inspector">
+          <div class="panel-head sticky top-0 z-10 gap-2 rounded-t-[13px] bg-white p-4">
+            <h2 class="row gap-2"><span class="tile size-8 rounded-lg"><Icon size={17} /></span>{title}</h2>
+            <button type="button" class="btn small return" onclick={showGraph}><ArrowUp />Graph</button>
+            {#if current}
+              {const pos = $derived(current)}
+              <div class="row gap-0.5">
+                <button type="button" class="icon-btn" aria-label="Move node up" title="Move up" disabled={!pos.index} onclick={() => move(pos, { ...pos, index: pos.index - 1 })}><ArrowUp /></button>
+                <button type="button" class="icon-btn" aria-label="Move node down" title="Move down" disabled={pos.index === pos.lane.length - 1} onclick={() => move(pos, { ...pos, index: pos.index + 2 })}><ArrowDown /></button>
+                <button type="button" class="icon-btn" aria-pressed={moving} aria-label="Move node to another connection" title="Move to another connection" onclick={() => { moving = !moving; showGraph() }}><Move /></button>
+                <button type="button" class="icon-btn danger" aria-label="Delete node" title="Delete node" disabled={!!inUse} onclick={() => remove(pos)}><Trash2 /></button>
+              </div>
+            {/if}
+          </div>
+          <div class="p-4 sm:p-5">
+            {#if error}<p class="error mb-4">{error}</p>{/if}
+            <div hidden={selected !== 0} data-inspector="0">
+              <div class="stack gap-4">
+                <div><h3>Matching rules</h3>
+                  <p class="hint mt-1">All rules must match, even for manual jobs. Leave empty to match all files. Text is case-sensitive; include the dot in extensions.</p>
+                </div>
+                <Conditions bind:rules />
+                {#if hasMedia}
+                  <div class="notice flex-wrap"><Info size={17} />
+                    {#if videoRule}The video codec rule limits this workflow to files with detected video.
+                    {:else}Require a video codec to avoid sending non-video files to media nodes.
+                      <button type="button" class="link" onclick={addVideoRule}>Add video rule</button>
+                    {/if}
+                  </div>
+                {/if}
+                <div class="stack gap-2 border-t border-line pt-4">
+                  <h3>Building a route</h3>
+                  <p class="hint">Use + on a connection to insert a node. A branch runs its Yes or No route, then rejoins the main path.</p>
+                  <p class="hint">Media settings apply to every following mux on the selected route. Another node of the same kind replaces that group of settings. Each mux produces one file from the source.</p>
+                  <p class="hint">File nodes can use earlier results on their route. A skipped input skips its dependents. Only published outputs are kept in staging.</p>
+                </div>
+              </div>
+            </div>
+            {#each rows as pos (pos.node.key)}
+              {const node = $derived(pos.node)}
+              {#if node.opened}
+                {const branch = $derived(node.processor === 'flow.branch')}
+                {const file = $derived(isFile(node.processor))}
+                <div hidden={node.key !== selected} data-inspector={node.key}>
+                  <div class="stack gap-4">
+                    <label>Node ID
+                      <input required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\-]*" title="Start with a letter, followed by letters, numbers, hyphens or underscores" spellcheck="false" bind:value={node.id} />
+                    </label>
+                    {#if node.id === 'source' || rows.some(p => p.node.key !== node.key && p.node.id === node.id)}<p class="error">Each node needs a unique ID. “source” is reserved.</p>{/if}
+                    {#if branch}
+                      <p class="hint">Take the Yes route if all source conditions match. Otherwise take No. An empty route continues directly to the rejoin.</p>
+                      <Conditions bind:rules={node.when} step />
+                      {#if !node.when.length}<p class="error">Add at least one branch condition.</p>{/if}
+                      <button type="button" class="btn justify-self-start" onclick={() => { [node.then, node.else] = [node.else, node.then]; select(node.key, false) }}><ArrowLeftRight />Swap Yes and No routes</button>
+                    {:else if file}
+                      <label>Processor
+                        <select value={node.processor} onchange={event => changeFileProcessor(node, event.currentTarget.value)}>
+                          {#if !isProcessor(node.processor)}<option value={node.processor} disabled>Unknown processor</option>{/if}
+                          {#each fileProcessors as processor}<option value={processor}>{processorName(processor)}</option>{/each}
+                        </select>
+                      </label>
+                      <label>Input
+                        <select bind:value={node.input} disabled={node.processor === 'media.render'}>
+                          <option value={0}>Source file</option>
+                          {#if node.input < 0}<option value={-1} disabled>Missing input</option>{/if}
+                          {#each inputs(pos) as earlier}<option value={earlier.key}>{earlier.id} · {processorName(earlier.processor)}</option>{/each}
+                        </select>
+                      </label>
+                      {#if inUse}<p class="hint">Another node uses this output. Change its input before deleting this node.</p>{/if}
+                      {#if !isProcessor(node.processor)}
+                        <p class="error">This processor is unavailable. Choose another processor or delete this node.</p>
+                      {:else if node.processor === 'media.transcode'}
+                        <Transcode bind:config={node.config} />
+                      {:else if node.processor === 'media.render'}
+                        <MediaRender processor={node.processor} bind:config={node.config} />
+                      {/if}
+                      <div>
+                        <label class="check"><input type="checkbox" bind:checked={node.publish} />Publish output</label>
+                        <p class="hint mt-1 ml-6">{node.publish ? 'Keep this result in /staging as an artifact.' : 'Use as an intermediate result only.'}</p>
+                      </div>
+                      <div class="grid gap-2 border-t border-line pt-4">
+                        <p class="hint">{node.when.length ? 'Run only if all these source conditions match.' : 'No additional conditions for this node.'}</p>
+                        <Conditions bind:rules={node.when} step />
+                      </div>
+                    {:else}
+                      <p class="hint">Applies to following muxes on this route until replaced by another {processorName(node.processor)} node.</p>
+                      <MediaRender processor={node.processor} bind:config={node.config} />
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </section>
       </div>
     </fieldset>
   </form>
 {/if}
+
+{#if target}
+  <Dialog title="Add node" close={() => target = undefined}>
+    <div class="stack gap-4">
+      <div class="stack gap-2">
+        <button type="button" class="btn primary" disabled={rows.length + mediaChain.length > maxNodes} onclick={() => add(mediaChain)}><Film />Add media chain · {mediaChain.length} nodes</button>
+        <p class="hint">Copy tracks to MKV with editable settings, or add individual nodes below.</p>
+      </div>
+      <div class="grid gap-2 sm:grid-cols-2">
+        {@render choice('flow.branch', target.depth >= maxDepth)}
+        {@render choice('media.render')}
+      </div>
+      {#if target.depth >= maxDepth}<p class="hint">Maximum branch depth reached ({maxDepth}).</p>{/if}
+      <div>
+        <h3 class="mb-2">Media settings</h3>
+        <div class="grid gap-2 sm:grid-cols-2">{#each settings as processor}{@render choice(processor)}{/each}</div>
+      </div>
+      <div>
+        <h3 class="mb-2">File processing</h3>
+        <div class="grid gap-2 sm:grid-cols-2">{#each fileProcessors as processor}{#if processor !== 'media.render'}{@render choice(processor)}{/if}{/each}</div>
+      </div>
+    </div>
+  </Dialog>
+{/if}
+
+{#if removing && current}
+  {const pos = $derived(current)}
+  <Dialog title="Delete branch?" close={() => removing = false}>
+    <p class="break-path">Delete “{pos.node.id}” and all nodes in its Yes and No routes?</p>
+    <div class="actions mt-5">
+      <button class="btn" type="button" onclick={() => removing = false}>Cancel</button>
+      <button class="btn destructive" type="button" onclick={() => remove(pos)}><GitBranch />Delete branch</button>
+    </div>
+  </Dialog>
+{/if}
+
+<style>
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 45%); align-items: start; gap: 16px; }
+  .graph, .inspector { scroll-margin-top: 78px; }
+  .inspector { max-height: calc(clamp(450px, 69dvh, 850px) + 110px); overflow: auto; }
+  .inspector :global(input), .inspector :global(select) { scroll-margin-top: 150px; }
+  .inspector :global(input:user-invalid) { border-color: #b42335; }
+  .return { display: none; }
+  @media (max-width: 819px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .inspector { max-height: none; overflow: visible; }
+    .inspector .panel-head { top: 63px; }
+    .return { display: inline-flex; }
+  }
+</style>

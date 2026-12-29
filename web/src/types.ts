@@ -19,11 +19,14 @@ export interface IndexedFile {
 
 export interface Condition {
   field: string
-  op: 'eq' | 'ne' | 'contains' | 'exists' | 'gt' | 'lt'
+  op: 'eq' | 'ne' | 'contains' | 'exists' | 'gt' | 'lt' | 'gte' | 'lte'
   value: string
 }
 
-export type Processor = 'file.copy' | 'file.gzip' | 'media.transcode' | 'media.thumbnail' | 'media.render'
+export type Processor =
+  | 'file.copy' | 'file.gzip' | 'media.transcode' | 'media.thumbnail' | 'flow.branch'
+  | 'media.video' | 'media.guard' | 'media.size' | 'media.quality' | 'media.adaptive'
+  | 'media.audio' | 'media.stereo' | 'media.subtitles' | 'media.sample' | 'media.fallback' | 'media.render'
 
 export interface Step {
   id: string
@@ -32,6 +35,8 @@ export interface Step {
   config: Record<string, string>
   when: Condition[]
   publish: boolean
+  then?: Step[]
+  else?: Step[]
 }
 
 export interface Workflow {

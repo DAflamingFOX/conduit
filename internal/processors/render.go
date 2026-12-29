@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,7 @@ type renderPlan struct {
 	profile videoProfile
 	tracks  trackPlan
 	primary *stream
+	hdrInfo *hdrMetadata
 	extras  []*stream
 }
 
@@ -54,7 +56,7 @@ func (p renderPlan) options(video videoProfile) []string {
 	for _, s := range p.extras {
 		args = append(args, "-map", "0:"+strconv.Itoa(s.Index))
 	}
-	args = append(args, video.options()...)
+	args = append(args, p.hdrInfo.options(video)...)
 	if p.Container == "mp4" {
 		flags := "+faststart"
 		// MOV otherwise omits the color atom when only the range is known.
@@ -79,43 +81,40 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 		return err
 	}
 	return transform(ctx, t, func(in, out *os.File, _ int64) error {
-		m, err := inspect(ctx, in)
-		if err != nil {
-			return err
+		if c.sample.duration > 0 {
+			in, err = c.sample.open(ctx, in, filepath.Dir(t.Output))
+			if err != nil {
+				return err
+			}
+			defer in.Close()
 		}
-		p, err := c.plan(m)
+		m, p, err := c.prepare(ctx, in)
 		if err != nil {
 			return err
 		}
 		mux := func(video videoProfile, start, end float64) error {
+			if t.Status != nil {
+				prefix := ""
+				if c.sample.duration > 0 {
+					prefix = "Sample · "
+				}
+				if video.Codec == "copy" {
+					label := "Original video"
+					if p.profile.Codec != "copy" {
+						label = "Original video after fallback"
+					}
+					t.Status(prefix + label)
+				} else {
+					t.Status(fmt.Sprintf("%s%s · CRF %d · trial %d", prefix, video.outputCodec(), video.CRF, 1+(video.CRF-p.profile.CRF)/p.crfStep))
+				}
+			}
 			_, err := ffmpeg(ctx, in, &encode{output: out, options: p.options(video), sparse: true, duration: m.duration(), progress: interval(t.Progress, start, end)})
 			return err
 		}
 		if p.profile.Codec == "copy" {
 			return mux(p.profile, 0, 1)
 		}
-		// Mux the whole trial together to retain A/V sync. A rejection only
-		// overwrites this attempt's exclusive cache file, never the input.
-		if err := mux(p.profile, 0, 0.8); err != nil {
-			return err
-		}
-		candidate, err := inspect(ctx, out)
-		if err != nil {
-			return err
-		}
-		v := candidate.video()
-		if v == nil {
-			return errors.New("no video in encoded candidate")
-		}
-		before, err := measure(ctx, in, false)
-		if err != nil {
-			return err
-		}
-		after, err := measure(ctx, out, false)
-		if err != nil {
-			return err
-		}
-		reason, err := p.assess(ctx, v, before[p.primary.Index], after[v.Index], in, out, m.duration(), interval(t.Progress, 0.8, 0.97))
+		reason, err := p.trials(ctx, in, out, m.duration(), mux, t.Progress)
 		if err != nil || reason == "" {
 			return err
 		}
@@ -128,6 +127,18 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 		}
 		return mux(videoProfile{Codec: "copy"}, 0.97, 1)
 	})
+}
+
+func (c renderConfig) prepare(ctx context.Context, in *os.File) (media, renderPlan, error) {
+	m, err := inspect(ctx, in)
+	if err != nil {
+		return m, renderPlan{}, err
+	}
+	p, err := c.plan(m)
+	if err == nil && c.hdr == "hdr10" && p.profile.Codec != "copy" && dynamicRange(p.primary) == "HDR10" {
+		err = prepareHDR(ctx, in, &p)
+	}
+	return m, p, err
 }
 
 func pictureMatches(src, dst *stream) bool {
@@ -148,6 +159,15 @@ func (p renderPlan) assess(ctx context.Context, dst *stream, before, after *payl
 	}
 	if !pictureMatches(p.primary, dst) || dst.Codec != p.profile.outputCodec() || dst.PixFmt != pix {
 		return "unexpected encoded video properties", nil
+	}
+	if p.hdrInfo != nil {
+		ok, err := p.hdrInfo.verify(ctx, out)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "HDR10 metadata changed", nil
+		}
 	}
 	if p.smaller && after.size >= before.size {
 		return fmt.Sprintf("video did not shrink (%d to %d bytes)", before.size, after.size), nil
@@ -234,11 +254,14 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 		return err
 	}
 	defer out.Close()
-	source, err := inspect(ctx, in)
-	if err != nil {
-		return err
+	if c.sample.duration > 0 {
+		in, err = c.sample.open(ctx, in, filepath.Dir(t.Output))
+		if err != nil {
+			return err
+		}
+		defer in.Close()
 	}
-	p, err := c.plan(source)
+	source, p, err := c.prepare(ctx, in)
 	if err != nil {
 		return err
 	}
