@@ -12,7 +12,6 @@ Conduit is qualified for supervised read-only operation and deployed from stable
 - `docs/qualification.md` — completed release record, fixed defects, waivers and operating boundaries.
 - `docs/roadmap.md` — completed delivery gates and future library guidance.
 - `CONTRIBUTING.md` — local setup, focused checks, disposable harnesses and review expectations.
-- `HANDOFF.md` — completed status notice; do not append session logs or reopen it as an active handoff.
 
 When behavior changes, update the relevant document in `docs/` and `CONTRIBUTING.md` if setup or checks change. Keep public documents generic and public-safe: no private hosts, paths, titles, credentials, raw logs or environment dumps.
 
@@ -36,7 +35,7 @@ When behavior changes, update the relevant document in `docs/` and `CONTRIBUTING
 - Keep consumer media read-only by default. Writes require a local filesystem with proven atomic exchange, verified markers, exclusive writers, an independent backup and explicit authorization.
 - A push to `main` can publish images; a manual workflow dispatch promotes an already verified main artifact to a stable tag. Do not push, tag, deploy, mount libraries or operate services without explicit scope. Never infer authorization from a prior session.
 
-## Checks and handoff
+## Checks and documentation
 
 Run checks that cover the change; use generated fixtures and fresh roots for integration work. The normal full checks are `make check`, `make test`, `make build`, and `go test -race -count=1 ./...`; `bash scripts/smoke-compose.sh` covers the standalone packaged lane, with `--prebuilt`, `--interactive`, `--interactive-writable` and `--upgrade` modes in [CONTRIBUTING.md](CONTRIBUTING.md). Never treat a skipped or unrun browser, filesystem or media case as passed.
 

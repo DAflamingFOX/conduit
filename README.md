@@ -49,7 +49,6 @@ For local checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Roadmap](docs/roadmap.md) — completed delivery gates and guidance for future library expansion.
 - [Contributing](CONTRIBUTING.md) — local setup, focused checks, disposable end-to-end lanes, and review expectations.
 - [Engineering guidance](AGENTS.md) — invariants and starting points for coding agents and maintainers.
-- [Completed handoff](HANDOFF.md) — release handoff status; no active work package.
 
 ## Safety first
 
