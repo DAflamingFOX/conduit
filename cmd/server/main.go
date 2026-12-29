@@ -35,12 +35,18 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg := server.Config{
-		MediaDir:          cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
-		ConfigDir:         cmp.Or(os.Getenv("CONFIG_DIR"), "/config"),
-		StagingDir:        cmp.Or(os.Getenv("STAGING_DIR"), "/staging"),
-		WorkerToken:       token,
-		EnableReplacement: os.Getenv("ENABLE_REPLACEMENT") == "true",
-		Web:               web.FS(),
+		AdminProxyTokenFile: os.Getenv("ADMIN_PROXY_TOKEN_FILE"),
+		AdminUsers:          os.Getenv("ADMIN_USERS"),
+		BootstrapWorkerID:   os.Getenv("BOOTSTRAP_WORKER_ID"),
+		MediaDir:            cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
+		ConfigDir:           cmp.Or(os.Getenv("CONFIG_DIR"), "/config"),
+		StagingDir:          cmp.Or(os.Getenv("STAGING_DIR"), "/staging"),
+		WorkerToken:         token,
+		EnableReplacement:   os.Getenv("ENABLE_REPLACEMENT") == "true",
+		MediaCheckPath:      os.Getenv("MEDIA_CHECK_PATH"),
+		MediaCheckSHA256:    os.Getenv("MEDIA_CHECK_SHA256"),
+		StagingCheckSHA256:  os.Getenv("STAGING_CHECK_SHA256"),
+		Web:                 web.FS(),
 	}
 	if strings.TrimSpace(os.Getenv("WORKER_TOKEN")) == "" {
 		cfg.TokenFile = os.Getenv("WORKER_TOKEN_FILE")

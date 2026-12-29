@@ -3,6 +3,7 @@ package processors
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,28 @@ func toolError(ctx context.Context, tool string, err error, stderr *boundedLog) 
 	return nil
 }
 
+type streamSideData struct {
+	Type          string `json:"side_data_type"`
+	Rotation      int
+	DisplayMatrix string `json:"displaymatrix"`
+	StereoType    string `json:"type"`
+	Inverted      int
+	Hash          [sha256.Size]byte
+}
+
+func (s *streamSideData) UnmarshalJSON(raw []byte) error {
+	type fields streamSideData
+	if err := json.Unmarshal(raw, (*fields)(s)); err != nil {
+		return err
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return err
+	}
+	s.Hash = sha256.Sum256(compact.Bytes())
+	return nil
+}
+
 type stream struct {
 	Index         int
 	Type          string `json:"codec_type"`
@@ -74,6 +97,14 @@ type stream struct {
 	PixFmt        string `json:"pix_fmt"`
 	BitRate       string `json:"bit_rate"`
 	FieldOrder    string `json:"field_order"`
+	Profile       string
+	BitsRaw       string `json:"bits_per_raw_sample"`
+	TimeBase      string `json:"time_base"`
+	FrameRate     string `json:"r_frame_rate"`
+	AvgFrameRate  string `json:"avg_frame_rate"`
+	SampleRate    string `json:"sample_rate"`
+	StartTime     string `json:"start_time"`
+	ExtraSize     int64  `json:"extradata_size"`
 	Aspect        string `json:"sample_aspect_ratio"`
 	ColorRange    string `json:"color_range"`
 	ColorSpace    string `json:"color_space"`
@@ -82,11 +113,9 @@ type stream struct {
 	Channels      int
 	ChannelLayout string `json:"channel_layout"`
 	Tags          map[string]string
-	ExtraHash     string `json:"extradata_hash"`
-	SideData      []struct {
-		Type string `json:"side_data_type"`
-	} `json:"side_data_list"`
-	Disposition struct {
+	ExtraHash     string           `json:"extradata_hash"`
+	SideData      []streamSideData `json:"side_data_list"`
+	Disposition   struct {
 		Default         int
 		Original        int
 		Dub             int
@@ -95,11 +124,23 @@ type stream struct {
 		HearingImpaired int `json:"hearing_impaired"`
 		VisualImpaired  int `json:"visual_impaired"`
 		Attached        int `json:"attached_pic"`
+		Lyrics          int
+		Karaoke         int
+		CleanEffects    int `json:"clean_effects"`
+		TimedThumbnails int `json:"timed_thumbnails"`
+		Captions        int
+		Descriptions    int
+		Metadata        int
+		Dependent       int
+		StillImage      int `json:"still_image"`
+		NonDiegetic     int `json:"non_diegetic"`
+		Multilayer      int
 	}
 }
 
 type media struct {
-	Format struct {
+	matroska bool // concrete EBML DocType for previews; FFprobe groups MKV with WebM
+	Format   struct {
 		Name     string `json:"format_name"`
 		Duration string
 		Tags     map[string]string
@@ -108,6 +149,7 @@ type media struct {
 	Chapters []struct {
 		Start string `json:"start_time"`
 		End   string `json:"end_time"`
+		Tags  map[string]string
 	}
 }
 
@@ -143,10 +185,11 @@ func inspect(ctx context.Context, in *os.File) (media, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	args := []string{"-v", "error", "-of", "json", "-show_data_hash", "sha256", "-show_entries",
-		"format=format_name,duration:format_tags:chapter=start_time,end_time:stream_tags:stream_side_data=side_data_type:" +
+		"format=format_name,duration:format_tags:chapter=start_time,end_time:chapter_tags=title:stream_tags:" +
+			"stream_side_data:" +
 			"stream=index,codec_type,codec_name,codec_tag_string,width,height,duration,nb_frames,bit_rate,pix_fmt,field_order,sample_aspect_ratio," +
-			"color_range,color_space,color_transfer,color_primaries,channels,channel_layout,extradata_hash:" +
-			"stream_disposition=attached_pic,default,original,dub,comment,forced,hearing_impaired,visual_impaired"}
+			"color_range,color_space,color_transfer,color_primaries,channels,channel_layout,extradata_hash," +
+			"profile,bits_per_raw_sample,time_base,r_frame_rate,avg_frame_rate,start_time,sample_rate,extradata_size:stream_disposition"}
 	cmd := exec.CommandContext(ctx, "ffprobe", append(args, inputArgs()...)...)
 	out, stderr := boundedLog{limit: 512 << 10}, boundedLog{limit: 4096}
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = &out, &stderr, []*os.File{in}
@@ -171,7 +214,16 @@ func (Probe) Analyze(ctx context.Context, path string) (engine.Metadata, error) 
 	m, err := inspect(ctx, in)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		// Unrecognized files are normal in a mixed library.
+		// Scans pass a pinned descriptor. Use its name only to distinguish
+		// damaged media from ordinary non-media in a mixed library.
+		name, _ := os.Readlink(safefile.Path(in))
+		switch strings.ToLower(filepath.Ext(strings.TrimSuffix(name, " (deleted)"))) {
+		case ".mkv", ".mk3d", ".mka", ".webm", ".mp4", ".mov", ".m4v", ".m4a", ".3gp", ".3g2",
+			".mpeg", ".mpg", ".vob", ".m2ts", ".mts", ".ts", ".avi", ".asf", ".wmv", ".flv",
+			".ogg", ".ogv", ".mxf", ".h264", ".h265", ".hevc", ".av1", ".ivf", ".mp3", ".aac",
+			".flac", ".wav", ".aiff", ".ac3", ".eac3", ".opus":
+			return nil, errors.New("media probe failed: damaged or unsupported input")
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -273,7 +325,7 @@ func Discover(ctx context.Context) (capabilities []string, hardware string) {
 	if encoders["aac"] && (encoders["libx264"] || encoders["libx265"]) {
 		capabilities = append(capabilities, "media.transcode")
 	}
-	capabilities = append(capabilities, "media.render", "media.render.v2")
+	capabilities = append(capabilities, "media.render", "media.render.v2", "media.render.v3")
 	for _, codec := range []string{"libx264", "libx265", "libsvtav1", "aac", "libopus", "ass", "mov_text"} {
 		if encoders[codec] {
 			capabilities = append(capabilities, encoderCapability(codec))
@@ -284,6 +336,9 @@ func Discover(ctx context.Context) (capabilities []string, hardware string) {
 	cmd.Stdout = &filters
 	if cmd.Run() == nil && bytes.Contains(filters.buf.Bytes(), []byte(" ssim ")) && bytes.Contains(filters.buf.Bytes(), []byte(" metadata ")) {
 		capabilities = append(capabilities, "filter:ssim")
+		if bytes.Contains(filters.buf.Bytes(), []byte(" scdet ")) {
+			capabilities = append(capabilities, "filter:scdet")
+		}
 	}
 	return capabilities, hardware
 }

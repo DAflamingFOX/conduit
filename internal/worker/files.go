@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"conduit/internal/engine"
+	"conduit/internal/protocol"
 	"conduit/internal/safefile"
 )
 
@@ -24,7 +25,7 @@ var scratchName = regexp.MustCompile(`^\.conduit-attempt-[0-9]+$`)
 
 // Scratch is private to one worker. Hold the directory lock for its entire
 // lifetime so restart cleanup cannot race an encoder still using the cache.
-func acquireCache(dir string, media *os.Root) (*os.File, error) {
+func acquireCache(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -36,15 +37,11 @@ func acquireCache(dir string, media *os.Root) (*os.File, error) {
 		cache.Close()
 		return nil, fmt.Errorf("lock private worker cache: %w", err)
 	}
-	if err := cleanCache(cache, media); err != nil {
-		cache.Close()
-		return nil, err
-	}
 	return cache, nil
 }
 
-func cleanCache(cache *os.File, media *os.Root) error {
-	source, err := media.Stat(".")
+func cleanCache(cache *os.File, root *os.Root) error {
+	source, err := root.Stat(".")
 	if err != nil {
 		return err
 	}
@@ -52,8 +49,8 @@ func cleanCache(cache *os.File, media *os.Root) error {
 	if err != nil {
 		return err
 	}
-	if os.SameFile(source, info) {
-		return errors.New("worker cache must be separate from media")
+	if !os.SameFile(source, info) {
+		return errors.New("worker cache changed during startup")
 	}
 	entries, err := cache.ReadDir(-1)
 	if err != nil {
@@ -61,7 +58,7 @@ func cleanCache(cache *os.File, media *os.Root) error {
 	}
 	for _, entry := range entries {
 		if entry.IsDir() && scratchName.MatchString(entry.Name()) {
-			if err := os.RemoveAll(filepath.Join(cache.Name(), entry.Name())); err != nil {
+			if err := root.RemoveAll(entry.Name()); err != nil {
 				return err
 			}
 		}
@@ -69,17 +66,21 @@ func cleanCache(cache *os.File, media *os.Root) error {
 	return nil
 }
 
-func openIncoming(staging string) (*os.Root, error) {
-	if err := os.MkdirAll(staging, 0755); err != nil {
-		return nil, err
+func openIncoming(staging string, create bool) (*os.Root, error) {
+	if create {
+		if err := os.MkdirAll(staging, 0755); err != nil {
+			return nil, err
+		}
 	}
 	root, err := os.OpenRoot(staging)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	if err := root.Mkdir("incoming", 0755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
+	if create {
+		if err := root.Mkdir("incoming", 0755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
 	}
 	return openDirectory(root, "incoming")
 }
@@ -129,15 +130,25 @@ func (a *attempt) process(ctx context.Context) error {
 	if !plan.Compatible(a.registration.Capabilities) {
 		return errors.New("assigned workflow requires unavailable capabilities")
 	}
+	if err := a.checkSpace(ctx, l.CacheBudgetBytes, l.StageBudgetBytes); err != nil {
+		return err
+	}
 	source, info, err := safefile.OpenIn(a.media, l.Path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return errors.Join(errSourceChanged, err)
+		}
 		return err
 	}
 	defer source.Close()
 	if !matchesRevision(info, l.Metadata) {
-		return errors.New("source changed since indexing")
+		return errSourceChanged
 	}
-	cache, err := os.MkdirTemp(a.config.CacheDir, scratchPrefix)
+	cacheBudget, stageBudget, err := protocol.Budget(plan, info.Size())
+	if err != nil || cacheBudget != l.CacheBudgetBytes || stageBudget != l.StageBudgetBytes {
+		return errors.New("lease budgets do not match plan")
+	}
+	cache, err := os.MkdirTemp(safefile.Path(a.cache), scratchPrefix)
 	if err != nil {
 		return err
 	}
@@ -146,8 +157,10 @@ func (a *attempt) process(ctx context.Context) error {
 			log.Printf("cleaning job %d cache: %v", l.JobID, err)
 		}
 	}()
-	// Processors reopen this pinned file, never the mutable media path.
-	if err := a.registry.Execute(ctx, plan, safefile.Path(source), cache, l.Metadata, a.progress); err != nil {
+	if err := a.execute(ctx, plan, safefile.Path(source), cache); err != nil {
+		return err
+	}
+	if err := a.checkSpace(ctx, 0, l.StageBudgetBytes); err != nil {
 		return err
 	}
 	scratch, err := os.OpenRoot(cache)
@@ -178,9 +191,10 @@ func (a *attempt) upload(ctx context.Context, scratch *os.Root, plan engine.Plan
 		return err
 	}
 	defer dest.Close()
+	remaining := a.lease.StageBudgetBytes
 	for _, op := range plan {
 		if op.Publish {
-			if err := publish(ctx, scratch, dest, op.Filename()); err != nil {
+			if err := publish(ctx, scratch, dest, op.Filename(), &remaining); err != nil {
 				return fmt.Errorf("publish %s: %w", op.ID, err)
 			}
 		}
@@ -200,16 +214,20 @@ func (r cancelReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-func publish(ctx context.Context, scratch, dest *os.Root, name string) error {
-	src, _, err := safefile.OpenIn(scratch, name)
+func publish(ctx context.Context, scratch, dest *os.Root, name string, remaining *int64) error {
+	src, info, err := safefile.OpenIn(scratch, name)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	if info.Size() > *remaining {
+		return errStorage
+	}
+	*remaining -= info.Size()
 	out, err := dest.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, cancelReader{ctx, src})
+	_, err = io.CopyN(out, cancelReader{ctx, src}, info.Size())
 	return errors.Join(err, out.Close())
 }

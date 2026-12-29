@@ -19,6 +19,21 @@ export function bytes(value: number) {
   return `${Number(value.toFixed(1))} ${units[unit]}`
 }
 
+export function elapsed(ms?: number) {
+  if (ms == null) return 'unknown'
+  if (ms < 1000) return `${ms} ms`
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return `${seconds} s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} min ${seconds % 60} s`
+  return `${count(Math.floor(minutes / 60))} h ${minutes % 60} min`
+}
+
+export function savings(value?: number) {
+  if (value == null) return 'unknown'
+  return value < 0 ? `−${bytes(-value)} (growth)` : bytes(value)
+}
+
 export const processors: Record<Processor, string> = {
   'file.copy': 'Copy file',
   'file.gzip': 'Compress with Gzip',

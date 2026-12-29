@@ -2,25 +2,65 @@ package processors
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"conduit/internal/engine"
 )
 
 var errFrameMismatch = errors.New("incomplete frame match")
 
-type similarity struct {
-	Mean, Worst float64
-	Frames      int64
+type sceneScore struct {
+	Start  float64 `json:"start"`
+	End    float64 `json:"end"`
+	Frames int64   `json:"frames"`
+	Mean   float64 `json:"meanSSIM"`
 }
 
-func videoSimilarity(ctx context.Context, source, candidate *os.File, duration float64, progress func(float64)) (similarity, error) {
+type similarity struct {
+	Mean   float64      `json:"meanSSIM"`
+	Worst  float64      `json:"worstSSIM"`
+	P01    float64      `json:"p01SSIM"`
+	Frames int64        `json:"frames"`
+	Scene  *float64     `json:"sceneSSIM,omitempty"`
+	Scenes []sceneScore `json:"scenes,omitempty"`
+}
+
+func (p renderPlan) assessQuality(ctx context.Context, in, out *os.File, duration float64, progress func(float64)) (string, error) {
+	if !p.qualityEnabled() {
+		return "", nil
+	}
+	t := engine.Task{Record: p.record}
+	score, err := videoSimilarity(ctx, in, out, duration, progress, p.scene > 0)
+	if errors.Is(err, errFrameMismatch) {
+		t.Find("quality", "fail", "mismatch", nil)
+		return err.Error(), nil
+	}
+	if err != nil {
+		t.Find("quality", "fail", "unavailable", nil)
+		return "", err
+	}
+	if (p.mean > 0 && score.Mean < p.mean) || (p.worst > 0 && score.Worst < p.worst) ||
+		(p.p01 > 0 && score.P01 < p.p01) || (p.scene > 0 && *score.Scene < p.scene) {
+		t.Find("quality", "fail", "below", score)
+		reason := fmt.Sprintf("SSIM below threshold (mean %.6f, worst %.6f, p01 %.4f", score.Mean, score.Worst, score.P01)
+		if score.Scene != nil {
+			reason += fmt.Sprintf(", scene %.6f", *score.Scene)
+		}
+		return reason + ")", nil
+	}
+	t.Find("quality", "pass", "met", score)
+	return "", nil
+}
+
+func videoSimilarity(ctx context.Context, source, candidate *os.File, duration float64, progress func(float64), scenes bool) (similarity, error) {
 	// Count before retiming, so progress uses source timestamps. Give both
 	// inputs the same clock and one tick per decoded frame, even for VFR.
 	// The split outputs keep both decoders running to EOF independently of
@@ -29,10 +69,16 @@ func videoSimilarity(ctx context.Context, source, candidate *os.File, duration f
 		mark   = `metadata=mode=delete,metadata=mode=add:value=1:key=`
 		report = `,metadata=mode=print:direct=1:file='pipe\:1':key=`
 		align  = `,format=yuv420p10le,settb=1,setpts=N,split`
-		graph  = `[0:V:0]setpts=PTS-STARTPTS,` + mark + `source` + report + `source` + align + `[source][a];` +
-			`[1:V:0]` + mark + `candidate` + report + `candidate` + align + `[candidate][b];` +
-			`[a][b]ssim=shortest=1:repeatlast=0` + report + `lavfi.ssim.All[score]`
 	)
+	sourceMark := mark + `source` + report + `source`
+	if scenes {
+		sourceMark = `metadata=mode=delete,scdet=threshold=10` + report + `lavfi.scd.score`
+	}
+	// Multiplex the three metadata streams directly onto one continuously
+	// drained pipe. The single filter thread writes whole records in order.
+	graph := `[0:V:0]setpts=PTS-STARTPTS,` + sourceMark + align + `[source][a];` +
+		`[1:V:0]` + mark + `candidate` + report + `candidate` + align + `[candidate][b];` +
+		`[a][b]ssim=shortest=1:repeatlast=0` + report + `lavfi.ssim.All[score]`
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-nostats", "-abort_on", "empty_output+empty_output_stream",
 		"-filter_complex_threads", "1"}
 	for _, fd := range []string{inputFD, outputFD} {
@@ -51,7 +97,7 @@ func videoSimilarity(ctx context.Context, source, candidate *os.File, duration f
 	if err := cmd.Start(); err != nil {
 		return similarity{}, err
 	}
-	var stats ssimStats
+	stats := ssimStats{scenes: scenes, worst: 1}
 	if err := stats.read(pipe, duration, progress); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
@@ -63,35 +109,114 @@ func videoSimilarity(ctx context.Context, source, candidate *os.File, duration f
 	if stderr.buf.Len() != 0 {
 		return similarity{}, fmt.Errorf("comparing video: %s", strings.TrimSpace(stderr.buf.String()))
 	}
-	if stats.compared == 0 || stats.compared != stats.source || stats.compared != stats.candidate {
-		return similarity{}, fmt.Errorf("%w: SSIM compared %d frames for %d source and %d candidate frames", errFrameMismatch, stats.compared, stats.source, stats.candidate)
-	}
-	return similarity{Mean: stats.sum / float64(stats.compared), Worst: stats.worst, Frames: stats.compared}, nil
+	return stats.result()
+}
+
+type sceneFrame struct {
+	pts float64
+	cut bool
 }
 
 type ssimStats struct {
 	source, candidate, compared int64
 	sum, worst                  float64
+	histogram                   [20001]int64 // [-1, 1] inclusive
+	scenes                      bool
+	pending                     [1024]sceneFrame
+	current                     sceneScore
+	lowest                      []sceneScore
 }
 
-// Each metadata filter writes a frame header and one key=value line directly
-// to stdout. Only the source header's time is meaningful for progress.
+func (s *ssimStats) finishScene() {
+	scene := s.current
+	if scene.Frames == 0 {
+		return
+	}
+	scene.Mean /= float64(scene.Frames)
+	i := 0
+	for i < len(s.lowest) && s.lowest[i].Mean <= scene.Mean {
+		i++
+	}
+	if i < 5 {
+		if len(s.lowest) < 5 {
+			s.lowest = append(s.lowest, sceneScore{})
+		}
+		copy(s.lowest[i+1:], s.lowest[i:])
+		s.lowest[i] = scene
+	}
+}
+
+func (s *ssimStats) add(score float64) {
+	if s.scenes {
+		frame := s.pending[s.compared%int64(len(s.pending))]
+		if s.compared == 0 || frame.cut {
+			s.finishScene()
+			s.current = sceneScore{Start: frame.pts}
+		}
+		s.current.Frames++
+		s.current.End = frame.pts
+		s.current.Mean += score
+	}
+	s.compared++
+	s.sum += score
+	s.worst = min(s.worst, score)
+	// Correct binary round-off at exact decimal boundaries.
+	bin := math.Floor(math.Nextafter(score*10000, math.Inf(1)))
+	s.histogram[int(bin)+10000]++
+}
+
+func (s *ssimStats) result() (similarity, error) {
+	if s.compared == 0 || s.compared != s.source || s.compared != s.candidate {
+		return similarity{}, fmt.Errorf("%w: SSIM compared %d frames for %d source and %d candidate frames", errFrameMismatch, s.compared, s.source, s.candidate)
+	}
+	result := similarity{Mean: s.sum / float64(s.compared), Worst: s.worst, Frames: s.compared}
+	rank := (s.compared + 99) / 100
+	for bin, count := range s.histogram {
+		rank -= count
+		if rank <= 0 {
+			result.P01 = float64(bin-10000) / 10000
+			break
+		}
+	}
+	if s.scenes {
+		s.finishScene()
+		result.Scenes = s.lowest
+		result.Scene = &s.lowest[0].Mean
+	}
+	return result, nil
+}
+
 func (s *ssimStats) read(r io.Reader, duration float64, progress func(float64)) error {
-	s.worst = 1
-	var pts, last float64
+	var last float64
 	lines := bufio.NewScanner(r)
 	for lines.Scan() {
-		line := lines.Bytes()
-		if bytes.HasPrefix(line, []byte("frame:")) {
-			if progress != nil && duration > 0 {
-				_, stamp, _ := bytes.Cut(line, []byte("pts_time:"))
-				pts = seconds(string(bytes.TrimSpace(stamp)))
-			}
-			continue
+		header, ok := strings.CutPrefix(lines.Text(), "frame:")
+		number, _, _ := strings.Cut(header, " ")
+		ordinal, err := strconv.ParseInt(number, 10, 64)
+		if !ok || err != nil || !lines.Scan() {
+			return errors.New("incomplete SSIM metadata")
 		}
-		key, value, _ := bytes.Cut(line, []byte("="))
-		switch string(key) {
-		case "source":
+		key, value, _ := strings.Cut(lines.Text(), "=")
+		switch key {
+		case "source", "lavfi.scd.score":
+			if ordinal != s.source || s.scenes != (key == "lavfi.scd.score") {
+				return errors.New("misaligned SSIM source metadata")
+			}
+			_, stamp, _ := strings.Cut(header, "pts_time:")
+			pts, err := strconv.ParseFloat(strings.TrimSpace(stamp), 64)
+			if err != nil || !(pts >= 0) || math.IsInf(pts, 0) {
+				return errors.New("invalid SSIM source timestamp")
+			}
+			if s.scenes {
+				change, err := strconv.ParseFloat(value, 64)
+				if err != nil || !(change >= 0 && change <= 100) {
+					return errors.New("invalid scene score")
+				}
+				if ordinal-s.compared >= int64(len(s.pending)) {
+					return fmt.Errorf("%w: source exceeded scene alignment window", errFrameMismatch)
+				}
+				s.pending[ordinal%int64(len(s.pending))] = sceneFrame{pts, change >= 10}
+			}
 			s.source++
 			if progress != nil && duration > 0 {
 				if fraction := min(0.99, pts/duration); fraction-last >= 0.001 {
@@ -100,17 +225,24 @@ func (s *ssimStats) read(r io.Reader, duration float64, progress func(float64)) 
 				}
 			}
 		case "candidate":
+			if ordinal != s.candidate {
+				return errors.New("misaligned SSIM candidate metadata")
+			}
 			s.candidate++
 		case "lavfi.ssim.All":
-			score, err := strconv.ParseFloat(string(value), 64)
+			_, rest, _ := strings.Cut(header, "pts:")
+			pts, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+			tick, err := strconv.ParseInt(pts, 10, 64)
+			if err != nil || tick != ordinal || ordinal != s.compared || ordinal >= min(s.source, s.candidate) {
+				return errors.New("misaligned SSIM score")
+			}
+			score, err := strconv.ParseFloat(value, 64)
 			if err != nil || !(score >= -1 && score <= 1) {
 				return fmt.Errorf("invalid SSIM score %q", value)
 			}
-			s.compared++
-			s.sum += score
-			s.worst = min(s.worst, score)
+			s.add(score)
 		default:
-			return fmt.Errorf("unexpected SSIM statistic %q", line)
+			return fmt.Errorf("unexpected SSIM statistic %q", key)
 		}
 	}
 	return lines.Err()

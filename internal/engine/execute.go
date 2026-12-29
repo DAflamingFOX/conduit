@@ -2,14 +2,51 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 )
 
+type Finding struct {
+	Step   string          `json:"step"`
+	Kind   string          `json:"kind"`
+	Status string          `json:"status"`
+	Reason string          `json:"reason,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+}
+
+type Recorder func(Finding)
+
+func (record Recorder) forStep(id string) Recorder {
+	if record == nil {
+		return nil
+	}
+	return func(f Finding) {
+		f.Step = id
+		record(f)
+	}
+}
+
+func (t Task) Find(kind, status, reason string, data any) {
+	if t.Record == nil {
+		return
+	}
+	f := Finding{Kind: kind, Status: status, Reason: reason}
+	if data != nil {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			f.Status, f.Reason = "fail", "Invalid measurement"
+		} else {
+			f.Data = raw
+		}
+	}
+	t.Record(f)
+}
+
 // Execute writes only to an empty per-attempt directory owned by the caller.
-func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta Metadata, progress func(step string, fraction float64)) error {
+func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta Metadata, progress func(step string, fraction float64), record Recorder) error {
 	paths := map[string]string{"source": source}
 	for i, op := range p {
 		if err := ctx.Err(); err != nil {
@@ -17,7 +54,8 @@ func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta 
 		}
 		label := op.ID
 		t := Task{
-			Input: paths[op.Input], Output: filepath.Join(dir, op.Filename()),
+			Record: record.forStep(op.ID),
+			Input:  paths[op.Input], Output: filepath.Join(dir, op.Filename()),
 			Original: op.Input == "source", Config: op.Config, Metadata: meta,
 			Status: func(detail string) {
 				label = op.ID + " · " + detail
@@ -40,7 +78,8 @@ func (r Registry) Execute(ctx context.Context, p Plan, source, dir string, meta 
 
 // ValidateOutput checks a published file using the last non-copy transformation.
 // An intermediate copy must not let invalid content bypass a format validator.
-func (r Registry) ValidateOutput(ctx context.Context, p Plan, op Operation, source, output string, meta Metadata) error {
+func (r Registry) ValidateOutput(ctx context.Context, p Plan, op Operation, source, output string, meta Metadata, record Recorder) error {
+	record = record.forStep(op.ID)
 	if info, err := os.Lstat(output); err != nil {
 		return err
 	} else if !info.Mode().IsRegular() {
@@ -60,6 +99,7 @@ func (r Registry) ValidateOutput(ctx context.Context, p Plan, op Operation, sour
 		}
 	}
 	return r[op.Processor].Validate(ctx, Task{
-		Input: source, Output: output, Original: input == "source", Config: op.Config, Metadata: meta,
+		Record: record,
+		Input:  source, Output: output, Original: input == "source", Config: op.Config, Metadata: meta,
 	})
 }

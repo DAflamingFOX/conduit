@@ -73,18 +73,34 @@ func hdr10Signals(v *stream) bool {
 		v.ColorSpace == "bt2020nc" && v.ColorRange == "tv"
 }
 
-func prepareHDR(ctx context.Context, in *os.File, p *renderPlan) error {
-	if p.profile.Codec == "libsvtav1" && p.profile.Depth == 10 && hdr10Signals(p.primary) {
-		h, err := probeHDR(ctx, in, nil, p.dolbyVision == "reject")
-		if err != nil {
-			return err
-		}
-		if h != nil {
-			p.hdrInfo = h
-			return nil
-		}
+type pictureScan struct {
+	sdr          bool
+	rejectDolby  bool
+	rejectUnsafe bool
+	rejectHDR    bool
+	unsafe       bool
+}
+
+func prepareVideo(ctx context.Context, in *os.File, p *renderPlan) error {
+	scan := pictureScan{
+		sdr:          dynamicRange(p.primary) == "SDR",
+		rejectDolby:  p.dolbyVision == "reject",
+		rejectUnsafe: p.unsafeVideo == "reject",
+		rejectHDR:    p.hdr == "reject",
 	}
-	p.profile = videoProfile{Codec: "copy"}
+	h, err := scan.probeHDR(ctx, in, nil)
+	if err != nil {
+		return err
+	}
+	if h == nil || (!scan.sdr && !hdr10Signals(p.primary)) {
+		p.profile = videoProfile{Codec: "copy"}
+		p.guardReason = "unsupported HDR metadata"
+		if scan.unsafe {
+			p.guardReason = "protected frame properties"
+		}
+	} else if !scan.sdr {
+		p.hdrInfo = h
+	}
 	return nil
 }
 
@@ -99,7 +115,7 @@ var displayFields = [...]string{"green_x", "green_y", "blue_x", "blue_y", "red_x
 
 func (h *hdrMetadata) addSideData(fields map[string]string) bool {
 	switch fields["side_data_type"] {
-	case "H.26[45] User Data Unregistered SEI message":
+	case "H.26[45] User Data Unregistered SEI message", "CPB properties":
 		// Common encoder identification. HDR10+ uses registered ITU-T T.35.
 		return true
 	case "Content light level metadata":
@@ -178,7 +194,7 @@ func (h *hdrMetadata) options(video videoProfile) []string {
 }
 
 func (h *hdrMetadata) verify(ctx context.Context, out *os.File) (bool, error) {
-	got, err := probeHDR(ctx, out, h, false)
+	got, err := (&pictureScan{}).probeHDR(ctx, out, h)
 	return got != nil && *got == *h, err
 }
 
@@ -186,10 +202,10 @@ var errUnsupportedHDR = errors.New("unsupported HDR metadata")
 
 // A keyframe sample cannot rule out later dynamic metadata. Stream the
 // selected fields for every decoded picture, aborting at the first mismatch.
-func probeHDR(ctx context.Context, f *os.File, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, error) {
+func (scan *pictureScan) probeHDR(ctx context.Context, f *os.File, want *hdrMetadata) (*hdrMetadata, error) {
 	side := "side_data_type,max_content,max_average," + strings.Join(displayFields[:], ",")
 	args := []string{"-v", "error", "-select_streams", "V:0", "-show_entries",
-		"frame=pix_fmt,color_range,color_space,color_transfer,color_primaries:frame_side_data=" + side + ":stream_side_data=" + side}
+		"frame=interlaced_frame,repeat_pict,pix_fmt,color_range,color_space,color_transfer,color_primaries:frame_side_data=" + side + ":stream_side_data=" + side}
 	cmd := exec.CommandContext(ctx, "ffprobe", append(args, inputArgs()...)...)
 	stderr := boundedLog{limit: 4096}
 	cmd.ExtraFiles, cmd.Stderr = []*os.File{f}, &stderr
@@ -200,7 +216,7 @@ func probeHDR(ctx context.Context, f *os.File, want *hdrMetadata, rejectDolby bo
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	h, err := readHDR(pipe, want, rejectDolby)
+	h, err := scan.readHDR(pipe, want)
 	if err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
@@ -221,7 +237,7 @@ func probeHDR(ctx context.Context, f *os.File, want *hdrMetadata, rejectDolby bo
 	return h, nil
 }
 
-func readHDR(r io.Reader, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, error) {
+func (scan *pictureScan) readHDR(r io.Reader, want *hdrMetadata) (*hdrMetadata, error) {
 	var v stream
 	var frame, hdr hdrMetadata
 	var seen, unsupported bool
@@ -229,18 +245,29 @@ func readHDR(r io.Reader, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, er
 	s := bufio.NewScanner(r)
 	for s.Scan() {
 		key, value, _ := strings.Cut(s.Text(), "=")
-		if rejectDolby && key == "side_data_type" && dolbyVision(strings.ToLower(value)) {
-			return nil, errors.New("Dolby Vision rejected by workflow")
-		}
-		if unsupported {
-			// Even after switching to copy, a later RPU can require rejection.
-			continue
+		if key == "side_data_type" {
+			name := strings.ToLower(value)
+			if scan.rejectDolby && dolbyVision(name) {
+				return nil, errors.New("Dolby Vision rejected by workflow")
+			}
+			if protectedSide(name) {
+				scan.unsafe = true
+			} else if scan.sdr && value != "H.26[45] User Data Unregistered SEI message" && value != "CPB properties" {
+				unsupported = true
+			}
 		}
 		switch key {
 		case "[FRAME]":
 			v, frame = stream{}, hdrMetadata{}
+		case "interlaced_frame", "repeat_pict":
+			if value != "0" {
+				scan.unsafe = true
+			}
 		case "pix_fmt":
 			v.PixFmt = value
+			if value != "yuv420p" && value != "yuv420p10le" {
+				scan.unsafe = true
+			}
 		case "color_range":
 			v.ColorRange = value
 		case "color_space":
@@ -252,9 +279,15 @@ func readHDR(r io.Reader, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, er
 		case "[SIDE_DATA]":
 			clear(side)
 		case "[/SIDE_DATA]":
-			unsupported = !frame.addSideData(side)
+			if !scan.sdr && !frame.addSideData(side) {
+				unsupported = true
+			}
 		case "[/FRAME]":
-			unsupported = !hdr10Signals(&v) || (seen && frame != hdr) || (want != nil && frame != *want)
+			if scan.sdr {
+				unsupported = unsupported || v.PixFmt == "" || dynamicRange(&v) != "SDR"
+			} else {
+				unsupported = unsupported || !hdr10Signals(&v) || (seen && frame != hdr) || (want != nil && frame != *want)
+			}
 			hdr, seen = frame, true
 		case "[STREAM]":
 			// ffprobe emits container metadata after the frames. It may
@@ -265,18 +298,24 @@ func readHDR(r io.Reader, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, er
 		default:
 			side[key] = value
 		}
-		if unsupported && !rejectDolby {
+		if scan.unsafe && scan.rejectUnsafe {
+			return nil, errors.New("protected frame properties rejected by workflow")
+		}
+		if unsupported && scan.rejectHDR {
+			return nil, errors.New("unsupported HDR metadata rejected by workflow")
+		}
+		if (unsupported || scan.unsafe) && !scan.rejectDolby && !scan.rejectUnsafe && !scan.rejectHDR {
 			return nil, errUnsupportedHDR
 		}
 	}
 	if err := s.Err(); err != nil {
 		return nil, err
 	}
-	if unsupported {
+	if unsupported || scan.unsafe {
 		return nil, errUnsupportedHDR
 	}
 	if !seen {
-		return nil, nil
+		return nil, errors.New("no decoded pictures for video safeguards")
 	}
 	return &hdr, nil
 }

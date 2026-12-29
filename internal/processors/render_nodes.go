@@ -10,9 +10,9 @@ import (
 // Keeping their keys disjoint makes the order of unrelated edits immaterial.
 var renderGroups = map[string][]string{
 	"media.video":     {"videoProfiles"},
-	"media.guard":     {"skipCodecs", "hdr", "dolbyVision", "unsafeVideo"},
+	"media.guard":     {"skipCodecs", "hdr", "dolbyVision", "unsafeVideo", "protectLossless"},
 	"media.size":      {"smaller"},
-	"media.quality":   {"meanSSIM", "worstSSIM"},
+	"media.quality":   {"meanSSIM", "worstSSIM", "p01SSIM", "sceneSSIM"},
 	"media.adaptive":  {"adaptive", "crfStep", "crfMax", "crfRetries"},
 	"media.fallback":  {"fallback"},
 	"media.sample":    {"sampleStart", "sampleDuration"},

@@ -50,7 +50,7 @@ func (s *Store) ArchiveLibrary(id int64) error {
 	return s.write(func(tx *sql.Tx) error {
 		if err := changed(tx.Exec(`UPDATE libraries SET archived=1 WHERE id=? AND archived=0 AND scanning=0
 			AND NOT EXISTS(SELECT 1 FROM jobs j JOIN files f ON f.id=j.file_id WHERE f.library_id=? AND j.finished=0)
-			AND NOT EXISTS(SELECT 1 FROM promotions p JOIN files f ON f.id=p.file_id WHERE f.library_id=? AND p.pending=1)`, id, id, id)); err != nil {
+			AND NOT EXISTS(SELECT 1 FROM fenced_files p JOIN files f ON f.id=p.file_id WHERE f.library_id=?)`, id, id, id)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`UPDATE files SET present=0 WHERE library_id=?`, id)
@@ -67,31 +67,94 @@ type Scan struct {
 func (s *Store) BeginScan(id int64) (Scan, error) {
 	v := Scan{LibraryID: id}
 	err := s.db.QueryRow(`UPDATE libraries SET scanning=1,error='',generation=generation+1
-		WHERE id=? AND NOT archived AND NOT scanning RETURNING path,generation`, id).Scan(&v.Path, &v.Generation)
+		WHERE id=? AND NOT archived AND NOT scanning
+		AND NOT EXISTS(SELECT 1 FROM pending_changes p JOIN files f ON f.id=p.file_id WHERE f.library_id=libraries.id)
+		RETURNING path,generation`, id).Scan(&v.Path, &v.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
-		return v, fmt.Errorf("%w: library missing or already scanning", ErrConflict)
+		return v, fmt.Errorf("%w: library missing, scanning or awaiting change recovery", ErrConflict)
 	}
 	return v, err
 }
 
 // Cached lets scans avoid re-probing unchanged files. The generation is advanced by Index.
-func (s *Store) Cached(f *File) (bool, error) {
-	var meta string
-	err := s.db.QueryRow(`SELECT id,metadata FROM files WHERE library_id=? AND path=? AND revision=?`, f.LibraryID, f.Path, f.Revision).Scan(&f.ID, &meta)
+func (s *Store) Cached(f *File, digest func() (string, error)) (bool, error) {
+	f.Metadata = nil
+	var meta, expected, mixes string
+	var current, conflict, legacy bool
+	err := s.db.QueryRow(`SELECT f.id,f.metadata,f.revision=?,f.managed_conflict,
+		coalesce(m.digest,''),coalesce(m.mixes,''),coalesce(m.kind='legacy',0)
+		FROM files f LEFT JOIN managed_revisions m ON m.file_id=f.id AND m.revision=?
+		WHERE f.library_id=? AND f.path=? ORDER BY m.digest<>'' DESC,m.artifact_id DESC LIMIT 1`,
+		f.Revision, f.Revision, f.LibraryID, f.Path).Scan(&f.ID, &meta, &current, &conflict, &expected, &mixes, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, json.Unmarshal([]byte(meta), &f.Metadata)
+	// A stat tuple is not proof that managed bytes (or their mixes) survived.
+	// Hash outside SQL, before decoding any cached metadata. A conflict stays
+	// fenced until a rescan proves the known bytes have been put back.
+	if expected != "" {
+		actual, err := digest()
+		if err != nil {
+			return false, err
+		}
+		if actual != expected {
+			if err := changed(s.db.Exec(`UPDATE files SET metadata='{}',managed_conflict=1
+				WHERE id=? AND NOT EXISTS(SELECT 1 FROM pending_changes WHERE file_id=files.id)`, f.ID)); err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: managed digest mismatch for %s; inspect and restore known bytes before rescanning", ErrConflict, f.Path)
+		}
+	} else if conflict {
+		return false, fmt.Errorf("%w: unresolved managed digest mismatch for %s", ErrConflict, f.Path)
+	}
+	cached := current && !conflict && !legacy
+	if cached {
+		if err := json.Unmarshal([]byte(meta), &f.Metadata); err != nil {
+			return false, err
+		}
+		delete(f.Metadata, "media.verifiedMixes")
+		delete(f.Metadata, "media.verifiedDigest")
+	}
+	if expected != "" && !legacy {
+		if f.Metadata == nil {
+			f.Metadata = make(map[string]string)
+		}
+		f.Metadata["media.verifiedDigest"] = expected
+		if mixes != "" && mixes != "[]" {
+			f.Metadata["media.verifiedMixes"] = mixes
+		}
+	}
+	return cached, nil
 }
 
 func (s *Store) Index(scan Scan, f *File) error {
-	return s.db.QueryRow(`INSERT INTO files(library_id,path,size,modified,revision,metadata,generation) VALUES(?,?,?,?,?,?,?)
+	err := s.db.QueryRow(`INSERT INTO files(library_id,path,size,modified,revision,metadata,generation)
+		SELECT id,?,?,?,?,?,generation FROM libraries WHERE id=? AND scanning AND generation=?
 		ON CONFLICT(library_id,path) DO UPDATE SET present=1,size=excluded.size,modified=excluded.modified,
-		revision=excluded.revision,metadata=excluded.metadata,generation=excluded.generation RETURNING id`,
-		scan.LibraryID, f.Path, f.Size, f.Modified, f.Revision, encode(f.Metadata), scan.Generation).Scan(&f.ID)
+		revision=excluded.revision,metadata=excluded.metadata,generation=excluded.generation,managed_conflict=0
+		WHERE NOT EXISTS(SELECT 1 FROM pending_changes WHERE file_id=files.id)
+		AND (NOT files.managed_conflict OR EXISTS(SELECT 1 FROM managed_revisions m WHERE m.file_id=files.id
+			AND m.revision=excluded.revision AND m.digest<>'' AND m.digest=json_extract(excluded.metadata,'$."media.verifiedDigest"')))
+		RETURNING id`, f.Path, f.Size, f.Modified, f.Revision, encode(f.Metadata), scan.LibraryID, scan.Generation).Scan(&f.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConflict
+	}
+	return err
+}
+
+// ScanWouldEmpty reports whether reconciliation would hide every visible file.
+func (s *Store) ScanWouldEmpty(scan Scan) (bool, error) {
+	var empty bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE library_id=l.id AND present=1)
+		AND NOT EXISTS(SELECT 1 FROM files WHERE library_id=l.id AND present=1 AND generation=l.generation)
+		FROM libraries l WHERE id=? AND generation=? AND scanning=1`, scan.LibraryID, scan.Generation).Scan(&empty)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrConflict
+	}
+	return empty, err
 }
 
 // Missing files are only reconciled after a complete walk. A disconnected share

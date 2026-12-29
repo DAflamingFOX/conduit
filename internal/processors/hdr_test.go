@@ -28,9 +28,7 @@ func TestHDRStreamClassification(t *testing.T) {
 		{stream{Tags: map[string]string{"HDR_FORMAT": "Dolby Vision, HDR10 compatible"}}, "", "Dolby Vision"},
 	} {
 		if tc.side != "" {
-			tc.v.SideData = append(tc.v.SideData, struct {
-				Type string `json:"side_data_type"`
-			}{tc.side})
+			tc.v.SideData = append(tc.v.SideData, streamSideData{Type: tc.side})
 		}
 		if got := dynamicRange(&tc.v); got != tc.want {
 			t.Errorf("%+v: got %s, want %s", tc.v, got, tc.want)
@@ -39,6 +37,9 @@ func TestHDRStreamClassification(t *testing.T) {
 }
 
 func TestHDR10RejectsLateOrIncompleteMetadata(t *testing.T) {
+	readHDR := func(r *strings.Reader, want *hdrMetadata, rejectDolby bool) (*hdrMetadata, error) {
+		return (&pictureScan{rejectDolby: rejectDolby}).readHDR(r, want)
+	}
 	const frame = `[FRAME]
 pix_fmt=yuv420p10le
 color_range=tv

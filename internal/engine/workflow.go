@@ -3,6 +3,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -71,12 +72,29 @@ type Spec struct {
 }
 
 type Task struct {
+	Record        Recorder
 	Input, Output string
 	Original      bool // true when the processor's input was the source, not an intermediate
 	Metadata      Metadata
 	Config        Config
 	Progress      func(float64) // fraction in [0,1]
 	Status        func(string)  // optional detail shown with subsequent progress
+}
+
+// Previewer projects an operation without producing any output.
+type Previewer interface {
+	Preview(context.Context, Task) (Preview, error)
+}
+
+type Preview struct {
+	Category string          `json:"category"`
+	Reasons  []string        `json:"reasons"`
+	Details  json.RawMessage `json:"details"`
+}
+
+// Reviewer returns complete task metadata with source-bound local protections.
+type Reviewer interface {
+	Review(context.Context, Task, []int, string) (Metadata, error)
 }
 
 type Processor interface {

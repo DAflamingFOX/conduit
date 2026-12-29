@@ -26,13 +26,16 @@ func main() {
 		}
 	}
 	if err := worker.Run(ctx, worker.Config{
-		ServerURL:  os.Getenv("SERVER_URL"),
-		Token:      token,
-		ID:         os.Getenv("WORKER_ID"),
-		Name:       os.Getenv("WORKER_NAME"),
-		MediaDir:   os.Getenv("MEDIA_DIR"),
-		CacheDir:   os.Getenv("CACHE_DIR"),
-		StagingDir: os.Getenv("STAGING_DIR"),
+		ServerURL:          os.Getenv("SERVER_URL"),
+		Token:              token,
+		ID:                 os.Getenv("WORKER_ID"),
+		Name:               os.Getenv("WORKER_NAME"),
+		MediaDir:           os.Getenv("MEDIA_DIR"),
+		CacheDir:           os.Getenv("CACHE_DIR"),
+		StagingDir:         os.Getenv("STAGING_DIR"),
+		MediaCheckPath:     os.Getenv("MEDIA_CHECK_PATH"),
+		MediaCheckSHA256:   os.Getenv("MEDIA_CHECK_SHA256"),
+		StagingCheckSHA256: os.Getenv("STAGING_CHECK_SHA256"),
 	}); err != nil {
 		log.Fatal(err)
 	}

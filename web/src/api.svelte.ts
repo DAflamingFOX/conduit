@@ -2,16 +2,28 @@ import { SvelteSet } from 'svelte/reactivity'
 import type { Snapshot } from './types'
 
 export async function api<T = unknown>(path: string, body?: object, method = body ? 'POST' : 'GET', signal: AbortSignal | null = AbortSignal.timeout(30000)): Promise<T> {
+  const access = session.signal
   const response = await fetch(`/api${path}`, {
     method,
-    signal,
+    signal: signal ? AbortSignal.any([access, signal]) : access,
     ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
   })
   if (!response.ok) {
+    // Disabled file changes can also return 403. Check console access separately.
+    if (response.status === 401 || response.status === 403) {
+      if (response.status === 401 || path === '/state') {
+        deny()
+        access.throwIfAborted()
+      } else {
+        await api('/state')
+      }
+    }
     const detail = await response.json().catch(() => null)
     throw new Error(detail?.error || `Server request failed (${response.status})`)
   }
-  return response.json()
+  const result = await response.json()
+  access.throwIfAborted()
+  return result
 }
 
 export function message(error: unknown) {
@@ -24,12 +36,13 @@ interface Confirmation {
   label: string
   path: string
   method?: 'DELETE'
-  validateOutput?: boolean
+  body?: object
   success: string
 }
 
 class ConsoleState {
   data = $state.raw<Snapshot>()
+  denied = $state(false)
   connected = $state(false)
   refreshing = $state(false)
   error = $state('')
@@ -41,8 +54,21 @@ class ConsoleState {
 
 export const app = new ConsoleState()
 let dismissTimer: number
+const session = new AbortController()
+
+function deny() {
+  session.abort()
+  app.denied = true
+  app.connected = false
+  app.data = undefined
+  app.confirm = undefined
+  app.toast = undefined
+  app.error = ''
+  app.pending.clear()
+}
 
 export function notify(text: string, error = false) {
+  if (session.signal.aborted) return
   clearTimeout(dismissTimer)
   app.toast = { text, error }
   if (!error) dismissTimer = window.setTimeout(() => app.toast = undefined, 4500)
@@ -55,6 +81,7 @@ let dirty = false
 let refreshLists = false
 
 export function refresh(all = true, delay = 150) {
+  if (session.signal.aborted) return
   dirty = true
   refreshLists ||= all
   if (app.refreshing || (timer !== undefined && delay)) return
@@ -66,10 +93,13 @@ export function refresh(all = true, delay = 150) {
     const full = refreshLists
     refreshLists = false
     try {
-      app.data = await api<Snapshot>('/state', undefined, 'GET', AbortSignal.timeout(12000))
+      const snapshot = await api<Snapshot>('/state', undefined, 'GET', AbortSignal.timeout(12000))
+      if (session.signal.aborted) return
+      app.data = snapshot
       app.error = ''
       if (full) app.revision++
     } catch (error) {
+      if (session.signal.aborted) return
       app.error = message(error)
       refreshLists ||= full
     } finally {
@@ -86,18 +116,24 @@ export function connect() {
     refresh(true, 0)
   }
   events.onmessage = () => refresh(false, 350)
-  events.onerror = () => { app.connected = false }
+  events.onerror = () => {
+    app.connected = false
+    // EventSource hides HTTP status. Recheck access when the stream closes.
+    refresh(false, 0)
+  }
   // Load even if a proxy blocks the event stream, then fall back to polling.
   refresh(true, 250)
   const fallback = window.setInterval(() => {
     if (!app.connected || app.error) refresh()
   }, 10000)
-  return () => {
+  function disconnect() {
     clearInterval(fallback)
     clearTimeout(timer)
     clearTimeout(dismissTimer)
     events.close()
   }
+  session.signal.addEventListener('abort', disconnect, { once: true })
+  return disconnect
 }
 
 export async function action(key: string, run: () => Promise<unknown>, success: string, onError?: (text: string) => void) {

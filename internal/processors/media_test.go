@@ -91,7 +91,7 @@ func TestMediaPipeline(t *testing.T) {
 				if step == "encode" && fraction > 0 && fraction < 0.5 {
 					live = true
 				}
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestMediaPipeline(t *testing.T) {
 			}
 			for _, op := range plan {
 				out := filepath.Join(work, op.Filename())
-				if err := registry.ValidateOutput(ctx, plan, op, path, out, metadata); err != nil {
+				if err := registry.ValidateOutput(ctx, plan, op, path, out, metadata, nil); err != nil {
 					t.Fatalf("validating %s: %v", op.ID, err)
 				}
 				if op.ID == "encode" {
@@ -114,12 +114,12 @@ func TestMediaPipeline(t *testing.T) {
 					if tc.encoder == "libx264" {
 						wrong.Config["codec"] = "libx265"
 					}
-					if err := registry.ValidateOutput(ctx, plan, wrong, path, out, metadata); err == nil {
+					if err := registry.ValidateOutput(ctx, plan, wrong, path, out, metadata, nil); err == nil {
 						t.Error("accepted wrong video codec")
 					}
 				}
 				truncate(t, out, 1000)
-				if err := registry.ValidateOutput(ctx, plan, op, path, out, metadata); err == nil {
+				if err := registry.ValidateOutput(ctx, plan, op, path, out, metadata, nil); err == nil {
 					t.Errorf("accepted truncated %s", op.ID)
 				}
 			}

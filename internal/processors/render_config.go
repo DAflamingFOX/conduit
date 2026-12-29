@@ -24,14 +24,19 @@ type renderConfig struct {
 	adaptive                                   bool
 	crfStep, crfMax, crfRetries                int
 	smaller, attachments, chapters, extraVideo bool
-	mean, worst                                float64
+	protectLossless                           bool
+	mean, worst, p01, scene                    float64
 }
 
 var codecName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
+func (c renderConfig) qualityEnabled() bool {
+	return c.mean > 0 || c.worst > 0 || c.p01 > 0 || c.scene > 0
+}
+
 func parseRender(config engine.Config) (renderConfig, error) {
 	c, err := parseOptions(config)
-	if err == nil && c.adaptive && (!c.smaller || (c.mean == 0 && c.worst == 0)) {
+	if err == nil && c.adaptive && (!c.smaller || !c.qualityEnabled()) {
 		return c, errors.New("adaptive CRF requires smaller video and at least one positive SSIM minimum")
 	}
 	return c, err
@@ -44,7 +49,7 @@ func parseOptions(config engine.Config) (renderConfig, error) {
 	}, hdr: "copy", dolbyVision: "copy", unsafeVideo: "copy", fallback: "copy", chapters: true, extraVideo: true,
 		crfStep: 2, crfMax: 36, crfRetries: 2}
 	flags := map[string]*bool{
-		"adaptive":   &c.adaptive,
+		"adaptive": &c.adaptive, "protectLossless": &c.protectLossless,
 		"keepNative": &c.KeepNative, "keepCommentary": &c.KeepCommentary, "keepUnknownAudio": &c.KeepUnknownAudio,
 		"stereoMix": &c.StereoMix, "keepUnknownSubtitles": &c.KeepUnknownSubtitles, "keepForced": &c.KeepForced,
 		"smaller": &c.smaller, "attachments": &c.attachments, "chapters": &c.chapters, "extraVideo": &c.extraVideo,
@@ -120,15 +125,20 @@ func parseOptions(config engine.Config) (renderConfig, error) {
 			c.unsafeVideo = v
 		case "fallback":
 			c.fallback = v
-		case "meanSSIM", "worstSSIM":
+		case "meanSSIM", "worstSSIM", "p01SSIM", "sceneSSIM":
 			score, err := strconv.ParseFloat(v, 64)
 			if err != nil || !(score >= 0 && score <= 1) {
 				return c, fmt.Errorf("%s must be between 0 and 1", k)
 			}
-			if k == "meanSSIM" {
+			switch k {
+			case "meanSSIM":
 				c.mean = score
-			} else {
+			case "worstSSIM":
 				c.worst = score
+			case "p01SSIM":
+				c.p01 = score
+			case "sceneSSIM":
+				c.scene = score
 			}
 		default:
 			return c, fmt.Errorf("unknown render setting %q", k)
@@ -163,14 +173,17 @@ func (render) Describe(config engine.Config, _ string) (engine.Spec, error) {
 	if err != nil {
 		return engine.Spec{}, err
 	}
-	spec := engine.Spec{Extension: "." + c.Container, SourceOnly: true}
+	spec := engine.Spec{Extension: "." + c.Container, SourceOnly: true, Replaceable: c.sample.duration == 0}
 	for _, p := range c.profiles {
 		if p.Codec != "copy" && !slices.Contains(spec.Requires, encoderCapability(p.Codec)) {
 			spec.Requires = append(spec.Requires, encoderCapability(p.Codec))
 		}
 	}
-	if len(spec.Requires) > 0 && (c.mean > 0 || c.worst > 0) {
+	if len(spec.Requires) > 0 && c.qualityEnabled() {
 		spec.Requires = append(spec.Requires, "filter:ssim")
+		if c.scene > 0 {
+			spec.Requires = append(spec.Requires, "filter:scdet")
+		}
 	}
 	if c.StereoMix {
 		spec.Requires = append(spec.Requires, encoderCapability(c.MixCodec))
@@ -185,15 +198,7 @@ func (render) Describe(config engine.Config, _ string) (engine.Spec, error) {
 	if c.sample.duration > 0 && !slices.Contains(spec.Requires, encoderCapability("ass")) {
 		spec.Requires = append(spec.Requires, encoderCapability("ass"))
 	}
-	for _, key := range []string{"adaptive", "crfStep", "crfMax", "crfRetries", "sampleStart", "sampleDuration", "dolbyVision"} {
-		if _, ok := config[key]; ok {
-			spec.Requires = append(spec.Requires, "media.render.v2")
-			break
-		}
-	}
-	if c.hdr == "hdr10" && !slices.Contains(spec.Requires, "media.render.v2") {
-		spec.Requires = append(spec.Requires, "media.render.v2")
-	}
+	spec.Requires = append(spec.Requires, "media.render.v3")
 	return spec, nil
 }
 
@@ -217,15 +222,8 @@ func (c renderConfig) video(v *stream) (videoProfile, error) {
 		return copyVideo, nil
 	}
 	hdr := dr != "SDR"
-	unsafe := v.Width%2 != 0 || v.Height%2 != 0 || (v.PixFmt != "yuv420p" && v.PixFmt != "yuv420p10le") ||
-		(v.FieldOrder != "" && v.FieldOrder != "unknown" && v.FieldOrder != "progressive") ||
+	unsafe := protectedPicture(v) || (c.protectLossless && losslessRisk(v)) ||
 		(profile.Codec == "libsvtav1" && (v.Width < 64 || v.Height < 64))
-	for _, side := range v.SideData {
-		switch side.Type {
-		case "Display Matrix", "Stereo 3D":
-			unsafe = true
-		}
-	}
 	if hdr && c.hdr == "reject" {
 		return videoProfile{}, errors.New("HDR or wide-gamut material rejected by workflow")
 	}

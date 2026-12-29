@@ -16,6 +16,8 @@ import (
 )
 
 type renderPlan struct {
+	record      engine.Recorder
+	guardReason string
 	renderConfig
 	profile videoProfile
 	tracks  trackPlan
@@ -29,6 +31,9 @@ func (c renderConfig) plan(m media) (renderPlan, error) {
 	var err error
 	p.profile, err = c.video(p.primary)
 	if err != nil {
+		return p, err
+	}
+	if err := p.guardVideos(m); err != nil {
 		return p, err
 	}
 	p.tracks, err = planTracks(m, c.trackSettings)
@@ -81,6 +86,9 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 		return err
 	}
 	return transform(ctx, t, func(in, out *os.File, _ int64) error {
+		if err := verifyManagedInput(ctx, in, t.Metadata); err != nil {
+			return err
+		}
 		if c.sample.duration > 0 {
 			in, err = c.sample.open(ctx, in, filepath.Dir(t.Output))
 			if err != nil {
@@ -88,9 +96,14 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 			}
 			defer in.Close()
 		}
-		m, p, err := c.prepare(ctx, in)
+		m, p, err := c.prepare(ctx, in, t.Metadata)
 		if err != nil {
 			return err
+		}
+		p.record = t.Record
+		t.Find("plan", "pass", "Resolved video policy", map[string]any{"codec": p.profile.Codec, "sample": c.sample.duration > 0})
+		if p.guardReason != "" {
+			t.Find("hdr", "warning", p.guardReason, nil)
 		}
 		mux := func(video videoProfile, start, end float64) error {
 			if t.Status != nil {
@@ -122,6 +135,7 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 			return errors.New(reason)
 		}
 		slog.Info("copying original video", "reason", reason)
+		t.Find("fallback", "warning", "Copy original video", nil)
 		if err := out.Truncate(0); err != nil {
 			return err
 		}
@@ -129,14 +143,14 @@ func (render) Run(ctx context.Context, t engine.Task) error {
 	})
 }
 
-func (c renderConfig) prepare(ctx context.Context, in *os.File) (media, renderPlan, error) {
+func (c renderConfig) prepare(ctx context.Context, in *os.File, meta engine.Metadata) (media, renderPlan, error) {
 	m, err := inspect(ctx, in)
 	if err != nil {
 		return m, renderPlan{}, err
 	}
-	p, err := c.plan(m)
-	if err == nil && c.hdr == "hdr10" && p.profile.Codec != "copy" && dynamicRange(p.primary) == "HDR10" {
-		err = prepareHDR(ctx, in, &p)
+	p, err := c.resolve(m, meta)
+	if err == nil && p.profile.Codec != "copy" {
+		err = prepareVideo(ctx, in, &p)
 	}
 	return m, p, err
 }
@@ -175,21 +189,7 @@ func (p renderPlan) assess(ctx context.Context, dst *stream, before, after *payl
 	if !before.timed || !after.timed || math.Abs(before.span()-after.span()) > durationTolerance(before.span()) {
 		return "video timeline changed", nil
 	}
-	if p.mean == 0 && p.worst == 0 {
-		return "", nil
-	}
-	score, err := videoSimilarity(ctx, in, out, duration, progress)
-	if errors.Is(err, errFrameMismatch) {
-		return err.Error(), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	slog.Info("video comparison", "source_bytes", before.size, "result_bytes", after.size, "frames", score.Frames, "mean_ssim", score.Mean, "worst_ssim", score.Worst)
-	if (p.mean > 0 && score.Mean < p.mean) || (p.worst > 0 && score.Worst < p.worst) {
-		return fmt.Sprintf("SSIM below threshold (mean %.6f, worst %.6f)", score.Mean, score.Worst), nil
-	}
-	return "", nil
+	return p.assessQuality(ctx, in, out, duration, progress)
 }
 
 func (p renderPlan) copiedStreams(result media) (map[int]int, error) {
@@ -230,11 +230,20 @@ func (c renderConfig) validateChapters(source, result media) error {
 	}
 	for i, x := range expected {
 		y := result.Chapters[i]
-		if math.Abs(seconds(x.Start)-seconds(y.Start)) > 0.1 || math.Abs(seconds(x.End)-seconds(y.End)) > 0.1 {
+		if trackTag(x.Tags, "title") != trackTag(y.Tags, "title") {
+			return fmt.Errorf("chapter %d title changed", i+1)
+		}
+		if !chapterTimeMatches(x.Start, y.Start) || !chapterTimeMatches(x.End, y.End) {
 			return fmt.Errorf("chapter %d boundaries changed", i+1)
 		}
 	}
 	return nil
+}
+
+func chapterTimeMatches(a, b string) bool {
+	x, err := strconv.ParseFloat(a, 64)
+	y, other := strconv.ParseFloat(b, 64)
+	return err == nil && other == nil && math.Abs(x-y) <= 0.1
 }
 
 // The server reconstructs the plan from the pinned source. It does not trust
@@ -249,6 +258,9 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 		return err
 	}
 	defer in.Close()
+	if err := verifyManagedInput(ctx, in, t.Metadata); err != nil {
+		return err
+	}
 	out, _, err := safefile.Open(t.Output)
 	if err != nil {
 		return err
@@ -261,10 +273,13 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 		}
 		defer in.Close()
 	}
-	source, p, err := c.prepare(ctx, in)
+	c.notes = make(map[int]selectionNote)
+	source, p, err := c.prepare(ctx, in, t.Metadata)
 	if err != nil {
 		return err
 	}
+	p.record = t.Record
+	t.Find("plan", "pass", "Resolved video policy", map[string]any{"codec": p.profile.Codec, "sample": c.sample.duration > 0})
 	result, err := inspect(ctx, out)
 	if err != nil {
 		return err
@@ -277,6 +292,7 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 	if !strings.HasPrefix(result.Format.Name, container) || dst == nil || !pictureMatches(p.primary, dst) {
 		return errors.New("unexpected container or picture properties")
 	}
+	t.Find("picture", "pass", "Container and picture properties match", map[string]any{"width": dst.Width, "height": dst.Height, "codec": dst.Codec})
 	if err := c.validateChapters(source, result); err != nil {
 		return err
 	}
@@ -295,13 +311,18 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 	if err := p.tracks.validatePayloads(result, before, after); err != nil {
 		return err
 	}
+	if err := p.validateFidelity(ctx, t, source, result, in, out, before, after); err != nil {
+		return err
+	}
 	a, b := before[p.primary.Index], after[dst.Index]
 	if a == nil || b == nil || a.size == 0 || b.size == 0 {
 		return errors.New("missing video payload")
 	}
+	t.Find("size", "pass", "Video packet bytes", map[string]any{"beforeBytes": a.size, "afterBytes": b.size})
 	// A same-codec transcode is not necessarily a copy. Compare the payload.
 	if p.primary.Codec == dst.Codec && samePayload(a, b) && (p.profile.Codec == "copy" || c.fallback == "copy") {
 		copies[dst.Index] = p.primary.Index
+		t.Find("integrity", "pass", "Identical primary video payload", nil)
 	} else {
 		if p.profile.Codec == "copy" {
 			return errors.New("source video was not copied")
@@ -313,6 +334,18 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 		if reason != "" {
 			return errors.New(reason)
 		}
+		if c.mean <= 0 || c.worst <= 0 {
+			t.Find("quality", "warning", "Replacement requires positive mean and worst SSIM thresholds", nil)
+		}
+		if b.size >= a.size {
+			t.Find("size", "warning", "Encoded video did not shrink", nil)
+		}
+	}
+	if err := p.verifyProtection(ctx, in, t, source, result, copies); err != nil {
+		return err
+	}
+	if err := p.validateTimeline(ctx, t, source, result, in, out); err != nil {
+		return err
 	}
 	for output, input := range copies {
 		from, to := before[input], after[output]
@@ -329,6 +362,10 @@ func (render) Validate(ctx context.Context, t engine.Task) error {
 	}
 	if decoded.frames == 0 {
 		return errors.New("no decodable video frames")
+	}
+	t.Find("decode", "pass", "Decoded video and audio", map[string]any{"frames": decoded.frames})
+	if t.Record != nil && c.sample.duration == 0 {
+		t.Find("integrity", "pass", "Full render verified", p.mixProvenance(result))
 	}
 	return nil
 }

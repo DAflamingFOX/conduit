@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
@@ -23,6 +24,7 @@ type payload struct {
 	first, last         float64
 	timed               bool
 	digest              hash.Hash
+	cues                []subtitleCue
 }
 
 func (p *payload) span() float64 { return p.last - p.first }
@@ -31,11 +33,11 @@ func (p *payload) span() float64 { return p.last - p.first }
 // copied stream by accumulating fixed-length packet hashes in demux order.
 // No packet or filename supplied by a worker is trusted as a measurement.
 func measure(ctx context.Context, f *os.File, verify bool) (map[int]*payload, error) {
-	args := []string{"-v", "error", "-of", "default=nw=1", "-show_entries", "packet=stream_index,size,pts_time,data_hash:packet_side_data="}
+	args := []string{"-v", "error", "-of", "default=nw=1", "-show_entries"}
 	if verify {
-		args = append(args, "-show_data_hash", "sha256")
+		args = append(args, "packet=codec_type,stream_index,size,pts_time,duration_time,data_hash:packet_side_data=", "-show_data_hash", "sha256")
 	} else {
-		args = append(args, "-select_streams", "V:0")
+		args = append(args, "packet=stream_index,size,pts_time:packet_side_data=", "-select_streams", "V:0")
 	}
 	cmd := exec.CommandContext(ctx, "ffprobe", append(args, inputArgs()...)...)
 	stderr := boundedLog{limit: 4096}
@@ -65,9 +67,19 @@ func measure(ctx context.Context, f *os.File, verify bool) (map[int]*payload, er
 func readPackets(r io.Reader, verify bool) (map[int]*payload, error) {
 	streams := make(map[int]*payload)
 	var p *payload
+	var subtitle bool
+	var cue subtitleCue
+	var cueCount int
 	s := bufio.NewScanner(r)
 	for s.Scan() {
 		key, value, _ := bytes.Cut(s.Bytes(), []byte{'='})
+		if string(key) == "codec_type" {
+			subtitle = bytes.Equal(value, []byte("subtitle"))
+			if subtitle {
+				cue = subtitleCue{start: math.NaN(), duration: math.NaN()}
+			}
+			continue
+		}
 		if string(key) == "stream_index" {
 			id, err := strconv.Atoi(string(value))
 			if err != nil || id < 0 {
@@ -94,6 +106,14 @@ func readPackets(r io.Reader, verify bool) (map[int]*payload, error) {
 			}
 			p.size += n
 			p.count++
+		case "duration_time":
+			if subtitle && !bytes.Equal(value, []byte("N/A")) {
+				d, err := strconv.ParseFloat(string(value), 64)
+				if err != nil || d < 0 || math.IsInf(d, 0) || math.IsNaN(d) {
+					return nil, errors.New("invalid subtitle duration")
+				}
+				cue.duration = d
+			}
 		case "pts_time":
 			if bytes.Equal(value, []byte("N/A")) {
 				continue
@@ -102,17 +122,31 @@ func readPackets(r io.Reader, verify bool) (map[int]*payload, error) {
 			if err != nil || math.IsNaN(pts) || math.IsInf(pts, 0) {
 				return nil, errors.New("invalid presentation time")
 			}
+			if subtitle {
+				cue.start = pts
+			}
 			if !p.timed {
 				p.first, p.last, p.timed = pts, pts, true
 			} else {
 				p.first, p.last = min(p.first, pts), max(p.last, pts)
 			}
 		case "data_hash":
-			hex, ok := bytes.CutPrefix(value, []byte("SHA256:"))
-			if !ok || !verify || len(hex) != 2*sha256.Size {
+			sum, ok := bytes.CutPrefix(value, []byte("SHA256:"))
+			if !ok || !verify || len(sum) != 2*sha256.Size {
 				return nil, errors.New("missing packet hash")
 			}
-			p.digest.Write(hex)
+			if subtitle {
+				// Bound all subtitle timing evidence together, not per stream.
+				cueCount++
+				if cueCount > 250000 {
+					return nil, errors.New("subtitle cue verification limit exceeded")
+				}
+				if _, err := hex.Decode(cue.hash[:], sum); err != nil {
+					return nil, errors.New("invalid subtitle hash")
+				}
+				p.cues = append(p.cues, cue)
+			}
+			p.digest.Write(sum)
 			p.hashes++
 		}
 	}

@@ -16,11 +16,13 @@ func TestInterruptedValidationAndAbandonedUploads(t *testing.T) {
 	s := newSite(t, false)
 	checked(t, os.WriteFile(filepath.Join(s.cfg.MediaDir, "input.txt"), []byte("source"), 0600))
 	s.library(engine.Workflow{Name: "Mirror", Automatic: true, Steps: []engine.Step{{ID: "copy", Input: "source", Processor: "file.copy", Publish: true}}})
-	session, err := s.app.db.Register(protocol.Registration{ID: "node", Name: "Node", Capabilities: []string{"file.copy"}})
+	gen, err := s.app.db.AuthenticateWorker("worker-1", s.cfg.WorkerToken)
+	checked(t, err)
+	session, err := s.app.db.Register(protocol.Registration{ID: "worker-1", Name: "Node", Capabilities: []string{"file.copy", "conduit.safety.v1"}}, gen)
 	checked(t, err)
 	claim := func() protocol.Report {
 		t.Helper()
-		lease, err := s.app.db.Claim(session)
+		lease, err := s.app.db.Claim(session, s.app.admission(testClaim(session)))
 		checked(t, err)
 		if lease == nil {
 			t.Fatal("no job available")
@@ -70,6 +72,7 @@ func TestPrivateRootsCannotEnterAutomaticWorkflows(t *testing.T) {
 	cfg := Config{MediaDir: root, ConfigDir: filepath.Join(root, "db"), StagingDir: filepath.Join(root, "outputs"), TokenFile: filepath.Join(root, "worker-token"), WorkerToken: "private"}
 	checked(t, os.WriteFile(cfg.TokenFile, []byte(cfg.WorkerToken), 0600))
 	checked(t, os.WriteFile(filepath.Join(root, "input.txt"), []byte("source"), 0600))
+	proxyFixture(t, &cfg)
 	app, err := New(t.Context(), cfg)
 	checked(t, err)
 	defer app.Close()

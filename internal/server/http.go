@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,11 +111,14 @@ func resourceID(r *http.Request) (int64, error) {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { jsonResponse(w, 200, map[string]string{"status": "ok"}) })
+	s.analysisRoutes(mux)
+	s.safetyRoutes(mux)
+	mux.HandleFunc("GET /api/jobs/{id}/report", s.admin(s.jobReport))
+	mux.HandleFunc("POST /api/workers/{id}/credential", s.admin(s.credential))
 	mux.HandleFunc("GET /api/events", s.stream)
 	mux.HandleFunc("GET /api/state", s.admin(func(_ *http.Request) (any, error) {
 		state, err := s.db.State()
-		state.Settings.ReplacementEnabled = s.cfg.EnableReplacement
+		state.Settings.ReplacementEnabled = s.cfg.EnableReplacement && s.cfg.MediaCheckPath != ""
 		return state, err
 	}))
 	mux.HandleFunc("GET /api/files", s.admin(func(r *http.Request) (any, error) {
@@ -138,7 +140,11 @@ func (s *Server) routes() http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		return s.db.History(q, limit, offset)
+		filter, err := changeFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.db.FilteredHistory(q, limit, offset, filter)
 	}))
 	mux.HandleFunc("POST /api/libraries", s.admin(func(r *http.Request) (any, error) {
 		var v struct{ Name, Path string }
@@ -147,7 +153,17 @@ func (s *Server) routes() http.Handler {
 		}
 		return s.addLibrary(v.Name, v.Path)
 	}))
-	mux.HandleFunc("POST /api/libraries/{id}/scan", s.action(s.startScan))
+	mux.HandleFunc("POST /api/libraries/{id}/scan", s.admin(func(r *http.Request) (any, error) {
+		id, err := resourceID(r)
+		if err != nil {
+			return nil, err
+		}
+		var v struct{ ConfirmEmpty bool }
+		if err := decode(r, &v); err != nil {
+			return nil, err
+		}
+		return nil, s.startScan(id, v.ConfirmEmpty)
+	}))
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.action(s.db.ArchiveLibrary))
 	mux.HandleFunc("POST /api/workflows", s.admin(func(r *http.Request) (any, error) {
 		var v engine.Workflow
@@ -195,41 +211,15 @@ func (s *Server) routes() http.Handler {
 		}
 		return nil, s.db.SetSettings(store.Settings{ScanInterval: v.ScanInterval, MaxAttempts: v.MaxAttempts})
 	}))
-	mux.HandleFunc("POST /api/artifacts/{id}/replace", s.admin(func(r *http.Request) (any, error) {
-		id, err := resourceID(r)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.replace(r.Context(), id)
-	}))
-	mux.HandleFunc("POST "+protocol.WorkerAPI+"{action}", s.workerAPI)
+	s.changeRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { problem(w, store.ErrNotFound) })
 	if s.cfg.Web != nil {
 		mux.Handle("/", http.FileServerFS(s.cfg.Web))
 	}
-	guard := http.NewCrossOriginProtection()
-	guard.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		jsonResponse(w, 403, map[string]string{"error": "Cross-origin write denied"})
-	}))
-	return guard.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Cache-Control", "no-store")
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		mux.ServeHTTP(w, r)
-	}))
+	return s.surface(mux)
 }
 
-func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request) {
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.WorkerToken)) != 1 {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		jsonResponse(w, 401, map[string]string{"error": "Worker authentication required"})
-		return
-	}
-	action := r.PathValue("action")
+func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, action string) {
 	var err error
 	var result any
 	notify := true
@@ -237,13 +227,22 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request) {
 	case "register":
 		var registration protocol.Registration
 		if err = decode(r, &registration); err == nil {
-			result, err = s.db.Register(registration)
+			gen, ok := s.authenticateWorker(w, r, registration.ID)
+			if !ok {
+				return
+			}
+			result, err = s.db.Register(registration, gen)
 		}
 	case "claim":
-		var session protocol.Session
+		var request protocol.ClaimRequest
 		var lease *protocol.Lease
-		if err = decode(r, &session); err == nil {
-			lease, err = s.db.Claim(session)
+		if err = decode(r, &request); err == nil {
+			gen, ok := s.authenticateWorker(w, r, request.WorkerID)
+			if !ok {
+				return
+			}
+			request.Generation = gen
+			lease, err = s.db.Claim(request.Session, s.admission(request))
 		}
 		if lease == nil {
 			notify = false
@@ -255,15 +254,26 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request) {
 		if err = decode(r, &report); err != nil {
 			break
 		}
+		gen, ok := s.authenticateWorker(w, r, report.WorkerID)
+		if !ok {
+			return
+		}
+		report.Generation = gen
+		if protocol.ValidateReport(report) != nil ||
+			(action == "heartbeat" && (report.Telemetry != nil || report.PeakMemoryBytes != nil || report.FailureKind != "")) ||
+			(action == "complete" && report.FailureKind != "") {
+			err = store.ErrInvalid
+			break
+		}
 		switch action {
 		case "heartbeat":
 			err = s.db.Heartbeat(report)
 			notify = report.Token != ""
 		case "fail":
-			if len(report.Error) > 16384 {
-				report.Error = report.Error[:16384]
+			if strings.Contains(report.Error, "/") || (report.Token != "" && strings.Contains(report.Error, report.Token)) {
+				report.Error = "Worker processing failed"
 			}
-			err = s.db.Finish(report, nil)
+			err = s.db.Finish(report, nil, store.FinishEvidence{FailureKind: report.FailureKind})
 		case "complete":
 			err = s.complete(r.Context(), report)
 		}

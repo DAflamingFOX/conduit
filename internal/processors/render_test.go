@@ -20,9 +20,13 @@ func TestRenderPlan(t *testing.T) {
 	r := New()
 	w := engine.Workflow{Name: "Delivery", Steps: []engine.Step{{ID: "movie", Processor: "media.render", Publish: true, Input: "source", Config: engine.Config{"videoProfiles": sampleProfile, "stereoMix": "true", "mixCodec": "libopus", "meanSSIM": "0.85"}}}}
 	plan, err := r.Plan(w, 1, nil)
-	caps := []string{"media.render", "encoder:libsvtav1", "encoder:libopus", "filter:ssim", "encoder:ass"}
-	if err != nil || len(plan) != 1 || plan[0].Filename() != "movie.mkv" || plan[0].Replaceable || !plan.Compatible(caps) {
+	caps := []string{"media.render", "media.render.v3", "encoder:libsvtav1", "encoder:libopus", "filter:ssim", "encoder:ass"}
+	if err != nil || len(plan) != 1 || plan[0].Filename() != "movie.mkv" || !plan[0].Replaceable || !plan.Compatible(caps) {
 		t.Fatalf("unexpected plan %v (%v)", plan, err)
+	}
+	w.Steps[0].Config["sampleDuration"] = "1"
+	if sample, err := r.Plan(w, 1, nil); err != nil || sample[0].Replaceable {
+		t.Fatalf("sample must remain staging-only: %v (%v)", sample, err)
 	}
 	for i, c := range caps {
 		if plan.Compatible(slices.Delete(slices.Clone(caps), i, i+1)) {

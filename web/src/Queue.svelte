@@ -69,7 +69,7 @@
   {/if}
   {#if waiting.length}
     <section class="panel">
-      <div class="panel-head"><h2>Waiting <span class="tag ml-1">{waiting.length}</span></h2><p class="hint">Compatible workers take the highest priority job first.</p></div>
+      <div class="panel-head"><h2>Waiting <span class="tag ml-1">{waiting.length}</span></h2><p class="hint">Workers take the highest priority eligible job that fits available space.</p></div>
       {#if !data.workers.some(w => w.online && !w.paused)}
         <p class="notice mx-4 mt-4 flex-wrap"><CircleAlert size={18} />No unpaused workers online. <a class="link" href="#workers">View workers <ArrowRight size={14} /></a></p>
       {/if}

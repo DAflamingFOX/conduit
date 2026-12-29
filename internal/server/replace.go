@@ -4,163 +4,269 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path"
+	"log/slog"
+	"slices"
+	"time"
 
-	"conduit/internal/safefile"
+	"conduit/internal/protocol"
 	"conduit/internal/store"
 )
 
-var errDisabled = errors.New("source replacement is disabled")
+var errDisabled = errors.New("reviewed file change requires authenticated access and an enabled, verified deployment")
 
-type interruptibleReader struct {
-	ctx    context.Context
-	reader io.Reader
-}
+type actorKey struct{}
 
-func (r interruptibleReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.reader.Read(p)
-}
+func actor(ctx context.Context) string { v, _ := ctx.Value(actorKey{}).(string); return v }
 
-func promotionNames(file string, id int64) (string, string) {
-	base := path.Dir(file)
-	return path.Join(base, fmt.Sprintf(".conduit-next-%d", id)), path.Join(base, fmt.Sprintf(".conduit-backup-%d", id))
-}
-
-func (s *Server) replace(ctx context.Context, id int64) error {
-	if !s.cfg.EnableReplacement {
+func (s *Server) changeReady(action string, bytes int64) error {
+	if action != "retire" && (!s.cfg.EnableReplacement || s.cfg.MediaCheckPath == "") {
 		return errDisabled
 	}
-	s.indexMu.Lock()
-	defer s.indexMu.Unlock()
-	v, err := s.db.Replacement(id)
-	if err != nil {
+	if err := s.storageReady(); err != nil {
 		return err
 	}
-	plan, err := s.registry.Plan(v.Workflow, v.Source.LibraryID, v.Source.Metadata)
-	if err != nil {
+	if held, err := s.db.Held(); err != nil {
 		return err
+	} else if held {
+		return fmt.Errorf("%w: server on hold", store.ErrConflict)
 	}
-	op, err := replacementStep(plan, v)
-	if err != nil {
-		return err
-	}
-	source, original, err := s.currentSource(v.Source)
-	if err != nil {
-		return fmt.Errorf("%w: %v", store.ErrConflict, err)
-	}
-	defer source.Close()
-	result, staged, err := safefile.OpenIn(s.stage, v.Artifact.Path)
-	if err != nil {
-		return err
-	}
-	defer result.Close()
-	if staged.Size() != v.Artifact.Size {
-		return fmt.Errorf("%w: staged size has changed", errRejected)
-	}
-
-	// Validation happens on the exact bytes that will be renamed on the source
-	// filesystem, not on a mutable path under shared staging.
-	tmp, backup := promotionNames(v.Source.Path, id)
-	file, err := s.media.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return fmt.Errorf("prepare replacement (is media writable?): %w", err)
-	}
-	defer file.Close()
-	defer s.media.Remove(tmp)
-	if _, err = io.Copy(file, interruptibleReader{ctx, result}); err != nil {
-		return err
-	}
-	if err = file.Chmod(original.Mode().Perm()); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		return err
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Size() != staged.Size() || revision(info) == v.Source.Revision {
-		return fmt.Errorf("%w: ambiguous replacement revision", errRejected)
-	}
-	if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), path.Join(s.media.Name(), tmp), v.Source.Metadata); err != nil {
-		return fmt.Errorf("%w: %v", errRejected, err)
-	}
-	updated := fileRecord(v.Source.Path, info)
-	updated.ID = v.Source.ID
-	s.analyze(ctx, &updated, file, info)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.db.StartPromotion(v, updated.Revision); err != nil {
-		return err
-	}
-	if err := s.commitRename(v.Source, original, info, tmp, backup); err != nil {
-		return errors.Join(err, s.db.ResolvePromotion(id, nil))
-	}
-	// Never roll an already-renamed file back on a database error. The durable
-	// promotion intent is reconciled against the actual revision on startup.
-	return s.db.ResolvePromotion(id, &updated)
-}
-
-func (s *Server) commitRename(f store.File, original, next os.FileInfo, tmp, backup string) error {
-	if err := s.unchanged(f, original); err != nil {
-		return err
-	}
-	if err := s.media.Link(f.Path, backup); err != nil {
-		return fmt.Errorf("cannot secure backup: %w", err)
-	}
-	if err := s.unchanged(f, original); err != nil {
-		s.media.Remove(backup)
-		return err
-	}
-	if actual, err := s.media.Lstat(tmp); err != nil || !os.SameFile(next, actual) || revision(next) != revision(actual) {
-		s.media.Remove(backup)
-		return errors.New("replacement changed during validation")
-	}
-	if err := s.media.Rename(tmp, f.Path); err != nil {
-		s.media.Remove(backup)
-		return err
+	if action == "install" {
+		cfg, err := s.db.Safety()
+		if err != nil {
+			return err
+		}
+		if !protocol.Fits(s.mediaHealth.Snapshot(), bytes, cfg.FreePercent, 0) {
+			return fmt.Errorf("%w: insufficient media capacity", store.ErrConflict)
+		}
 	}
 	return nil
 }
 
-func (s *Server) recoverPromotions() error {
-	pending, err := s.db.PendingPromotions()
+func (s *Server) previewChanges(ctx context.Context, user, action string, ids []int64) (store.Review, error) {
+	if user == "" {
+		return store.Review{}, errDisabled
+	}
+	if len(ids) < 1 || len(ids) > 100 || !slices.Contains([]string{"install", "restore", "purge", "retire"}, action) {
+		return store.Review{}, store.ErrInvalid
+	}
+	seen := map[int64]bool{}
+	files := map[int64]bool{}
+	items := make([]store.ChangeItem, 0, len(ids))
+	ready := s.changeReady(action, 0)
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return store.Review{}, store.ErrInvalid
+		}
+		seen[id] = true
+		item, err := s.db.PreviewChange(action, id)
+		if err != nil {
+			return store.Review{}, err
+		}
+		if files[item.FileID] {
+			return store.Review{}, store.ErrInvalid
+		}
+		files[item.FileID] = true
+		if ready != nil {
+			item.Blocked = ready.Error()
+		} else if item.Blocked == "" {
+			if err := s.checkChange(ctx, &item); err != nil {
+				item.Blocked = "File, metadata or digest no longer matches verified evidence"
+			}
+		}
+		items = append(items, item)
+	}
+	if err := ctx.Err(); err != nil {
+		return store.Review{}, err
+	}
+	return s.db.SaveReview(user, items)
+}
+
+func (s *Server) confirmChanges(ctx context.Context, user, id string, acks []int64) (store.ChangeBatch, error) {
+	if user == "" {
+		return store.ChangeBatch{}, errDisabled
+	}
+	review, err := s.db.ReviewByID(user, id)
+	if err != nil {
+		return store.ChangeBatch{}, err
+	}
+	for _, item := range review.Items {
+		if err := s.changeReady(item.Action, item.ReservedBytes); err != nil {
+			return store.ChangeBatch{}, err
+		}
+		if item.Blocked != "" {
+			return store.ChangeBatch{}, store.ErrConflict
+		}
+		before, after := item.OldIdentity, item.NewIdentity
+		if err := s.checkChange(ctx, &item); err != nil || item.Blocked != "" || before != item.OldIdentity || after != item.NewIdentity {
+			return store.ChangeBatch{}, fmt.Errorf("%w: file state changed, preview again", store.ErrConflict)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return store.ChangeBatch{}, err
+	}
+	return s.db.StartBatch(user, id, acks, s.mediaHealth.Snapshot())
+}
+
+func (s *Server) runChange(item store.ChangeItem, automatic bool) error {
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	if item.Action == "purge" {
+		s.purgeMu.Lock()
+		defer s.purgeMu.Unlock()
+	}
+	if automatic {
+		v, err := s.db.Safety()
+		if err != nil {
+			return err
+		}
+		if !v.AutoPurgeBackups {
+			return errDisabled
+		}
+	}
+	if err := s.changeReady(item.Action, item.ReservedBytes); err != nil {
+		return err
+	}
+	if err := s.db.RecheckChange(item); err != nil {
+		return err
+	}
+	before, after := item.OldIdentity, item.NewIdentity
+	if err := s.checkChange(s.ctx, &item); err != nil || item.Blocked != "" || before != item.OldIdentity || after != item.NewIdentity {
+		return store.ErrConflict
+	}
+	if err := s.db.Advance(item, "reserved", ""); err != nil {
+		return err
+	}
+	return s.executeChange(s.ctx, item)
+}
+
+func (s *Server) runBatch(batch store.ChangeBatch, automatic bool) {
+	defer s.events.send()
+	failed := false
+	for _, item := range batch.Items {
+		if err := s.runChange(item, automatic); err != nil {
+			failed = true
+			slog.Warn("file change stopped", "batch", batch.ID, "change", item.ID, "error", err)
+			// Never overwrite a prepared, exchanged or attention record with failure.
+			current, e := s.db.Batch(batch.ID)
+			if e == nil {
+				for _, v := range current.Items {
+					if v.ID == item.ID && v.Phase == "reserved" {
+						e = s.db.Advance(v, "failed", "Change preconditions failed")
+					}
+				}
+			}
+			if e != nil {
+				slog.Error("record change failure", "error", e)
+			}
+			break
+		}
+		s.events.send()
+	}
+	if err := s.db.EndBatch(batch.ID, failed); err != nil {
+		slog.Error("finish batch", "batch", batch.ID, "error", err)
+	}
+}
+
+func (s *Server) reconcileChanges(batchID int64) error {
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	pending, err := s.db.PendingChanges()
 	if err != nil {
 		return err
 	}
-	for _, p := range pending {
-		if err := s.recoverOne(p); err != nil {
+	if batchID == 0 {
+		seen := map[int64]bool{}
+		for _, item := range pending {
+			if !seen[item.BatchID] {
+				if err := s.db.EndBatch(item.BatchID, true); err != nil {
+					return err
+				}
+				seen[item.BatchID] = true
+			}
+		}
+		pending, err = s.db.PendingChanges()
+		if err != nil {
 			return err
 		}
 	}
+	found := false
+	for _, item := range pending {
+		if batchID != 0 && (item.BatchID != batchID || item.Phase != "attention") {
+			continue
+		}
+		found = true
+		err := s.changeReady(item.Action, 0)
+		if err == nil || item.BackupState == "legacy" {
+			err = s.recoverChange(s.ctx, item)
+		}
+		if err != nil {
+			slog.Warn("change needs inspection", "change", item.ID, "error", err)
+			if e := s.db.Advance(item, "attention", "Recovery requires verified file identities and a healthy enabled deployment"); e != nil {
+				return e
+			}
+		}
+		if e := s.db.EndBatch(item.BatchID, err != nil); e != nil {
+			return e
+		}
+	}
+	if batchID != 0 && !found {
+		return store.ErrConflict
+	}
 	return nil
 }
 
-func (s *Server) recoverOne(p store.Promotion) error {
-	file, info, err := safefile.OpenIn(s.media, p.Path)
+// One sweep, one file at a time. No delete occurs without a second check
+// of the persisted opt-in under the same mutex as policy changes.
+func (s *Server) purgeSchedule() {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.purgeDue(); err != nil {
+				slog.Warn("backup sweep stopped", "error", err)
+			}
+		}
+	}
+}
+func (s *Server) purgeDue() error {
+	cfg, err := s.db.Safety()
+	if err != nil || !cfg.AutoPurgeBackups {
+		return err
+	}
+	if err := s.changeReady("purge", 0); err != nil {
+		return err
+	}
+	ids, err := s.db.DuePurges()
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if revision(info) != p.Revision {
-		tmp, backup := promotionNames(p.Path, p.ArtifactID)
-		if b, err := s.media.Lstat(backup); err == nil && os.SameFile(b, info) {
-			s.media.Remove(backup)
+	for _, id := range ids {
+		const user = "system:purge"
+		review, err := s.previewChanges(s.ctx, user, "purge", []int64{id})
+		if err != nil {
+			return err
 		}
-		if n, err := s.media.Lstat(tmp); err == nil && revision(n) == p.Revision {
-			s.media.Remove(tmp)
+		var acks []int64
+		for _, item := range review.Items {
+			if len(item.Warnings)+len(item.Removed) > 0 {
+				acks = append(acks, id)
+			}
 		}
-		return s.db.ResolvePromotion(p.ArtifactID, nil)
+		batch, err := s.confirmChanges(s.ctx, user, review.ReviewID, acks)
+		if err != nil {
+			return err
+		}
+		s.runBatch(batch, true)
+		done, err := s.db.Batch(batch.ID)
+		if err != nil {
+			return err
+		}
+		if len(done.Items) != 1 || done.Items[0].Phase != "committed" {
+			return store.ErrConflict
+		}
 	}
-	updated := fileRecord(p.Path, info)
-	updated.ID = p.FileID
-	s.analyze(s.ctx, &updated, file, info)
-	return s.db.ResolvePromotion(p.ArtifactID, &updated)
+	return nil
 }

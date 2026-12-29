@@ -4,14 +4,18 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
+    inputs:
+      version:
+        description: Promote the tested main commit to vMAJOR.MINOR.PATCH
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: images-${{ github.ref }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'conduit-stable' || format('images-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -19,6 +23,7 @@ env:
 
 jobs:
   checks:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -41,9 +46,7 @@ jobs:
         run: make check test
       - name: Determine publication eligibility
         id: destination
-        if: >-
-          github.event_name != 'pull_request' && !github.event.deleted &&
-          (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag'))
+        if: github.event_name == 'push' && !github.event.deleted && github.ref == 'refs/heads/main'
         env:
           HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
         run: |
@@ -75,12 +78,16 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build both images natively
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          ADMIN_USERS: pilot
+          ADMIN_PROXY_TOKEN_PATH: /tmp/build-only-proxy-token
         with:
           source: .
           files: |
             compose.yaml
             compose.override.yaml
           load: true
+          provenance: false
           set: |
             *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             *.labels.org.opencontainers.image.revision=${{ github.sha }}
@@ -93,20 +100,7 @@ jobs:
           for service in server worker; do
             docker tag "conduit-$service:local" "$DOCKERHUB_NAMESPACE/conduit-$service:$CONDUIT_TAG"
           done
-          docker compose -f compose.yaml up --no-build --pull never -d --wait --wait-timeout 60
-          curl -fsS http://127.0.0.1:8080/healthz
-          for attempt in {1..30}; do
-            if curl -fsS http://127.0.0.1:8080/api/state | jq -e \
-              'any(.workers[]; .online and ((["flow.graph","media.transcode","media.render","media.render.v2","encoder:libx264","encoder:libx265","encoder:libsvtav1","encoder:aac","encoder:ass","encoder:mov_text","encoder:libopus","filter:ssim"] - .capabilities) | length == 0))'; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo '::error::No online worker registered with the packaged media capabilities'
-          exit 1
-      - name: Show container logs on failure
-        if: failure()
-        run: docker compose -f compose.yaml logs
+          bash scripts/smoke-compose.sh --prebuilt
       - name: Log in to Docker Hub
         if: needs.checks.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -121,38 +115,44 @@ jobs:
           done
 
   publish:
-    name: Publish multi-platform tags
+    name: Publish verified image pair
     needs: [checks, images]
-    if: needs.checks.outputs.publish == 'true'
+    if: >-
+      always() && !cancelled() &&
+      ((needs.checks.outputs.publish == 'true' && needs.images.result == 'success') ||
+       github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Require the successful main push artifact for stable promotion
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/images.yml/runs?branch=main&event=push&status=success&head_sha=$GITHUB_SHA" \
+            --jq '.workflow_runs[0].id // empty')
+          [[ -n "$run" ]]
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n conduit-images -D "$RUNNER_TEMP/tested"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ env.DOCKERHUB_NAMESPACE }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Combine amd64 and arm64 and verify both manifests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="sha-$GITHUB_SHA"
-          for service in server worker; do
-            image="$DOCKERHUB_NAMESPACE/conduit-$service"
-            docker buildx imagetools create -t "$image:$tag" "$image:$tag-amd64" "$image:$tag-arm64"
-            docker buildx imagetools inspect --raw "$image:$tag" | jq -e '
-              [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
-          done
-          # Do not let an old manual rerun move latest back to an earlier commit.
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            alias_tag="$GITHUB_REF_NAME"
-          elif [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
-            alias_tag=latest
-          else
-            echo 'main has advanced; keeping only the commit tag.'
-            exit 0
-          fi
-          for service in server worker; do
-            image="$DOCKERHUB_NAMESPACE/conduit-$service"
-            docker buildx imagetools create -t "$image:$alias_tag" "$image:$tag"
-            echo "- \`$image:$alias_tag\` (\`$tag\`)" >> "$GITHUB_STEP_SUMMARY"
-          done
+      - name: Verify and publish both roles
+        run: bash scripts/publish-images.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conduit-images
+          path: conduit-images.json
+          if-no-files-found: error
+          overwrite: true

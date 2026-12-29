@@ -12,16 +12,17 @@
 
   let { data }: { data: Snapshot } = $props()
   let stats = $derived(data.stats)
+  const registered = $derived(data.workers.filter(worker => worker.registered))
   let metrics = $derived([
     { title: 'Indexed files', value: stats.files, detail: `${bytes(stats.bytes)} in ${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}`, icon: Files, colors: 'bg-teal-50 text-teal-700', path: 'libraries' },
     { title: 'Active jobs', value: stats.running + stats.queued, detail: `${count(stats.running)} running · ${count(stats.queued)} queued`, icon: ListVideo, colors: 'bg-blue-50 text-blue-600', path: 'queue' },
-    { title: 'Workers online', value: stats.online, detail: `${data.workers.length} registered`, icon: Server, colors: 'bg-violet-50 text-violet-600', path: 'workers' },
+    { title: 'Workers online', value: stats.online, detail: `${registered.length} registered`, icon: Server, colors: 'bg-violet-50 text-violet-600', path: 'workers' },
     { title: 'Successful jobs', value: stats.succeeded, detail: `${count(stats.failed)} failed · ${count(stats.cancelled)} cancelled`, icon: CircleCheck, colors: 'bg-emerald-50 text-emerald-700', path: 'history' },
   ])
   let setup = $derived([
     { title: 'Add a library', detail: 'Index a folder under /media', icon: FolderPlus, done: !!data.libraries.length, path: data.libraries.length ? 'libraries' : 'libraries/new' },
     { title: 'Create a workflow', detail: 'Define how files are processed', icon: WorkflowIcon, done: !!data.workflows.length, path: data.workflows.length ? 'workflows' : 'workflows/new' },
-    { title: 'Connect a worker', detail: 'Register a processing node', icon: Server, done: !!data.workers.length, path: 'workers' },
+    { title: 'Connect a worker', detail: 'Register a processing node', icon: Server, done: !!registered.length, path: 'workers' },
   ])
   const complete = $derived(setup.filter(task => task.done).length)
   const today = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date())
@@ -95,7 +96,7 @@
       <section class="panel">
         <div class="panel-head"><h2>Workers</h2><a class="link" href="#workers">View workers <ArrowRight size={15} /></a></div>
         <div class="divide-y divide-line px-5">
-          {#each data.workers.slice(0, 4) as worker (worker.id)}
+          {#each registered.slice(0, 4) as worker (worker.id)}
             <div class="row py-4">
               <Server size={18} class="text-muted" />
               <div class="min-w-0 grow"><p class="truncate font-semibold">{worker.name}</p>

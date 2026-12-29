@@ -94,6 +94,7 @@
               <p class="hint mt-1.5">{scope} · {workflow.rules?.length ?? 0} {workflow.rules?.length === 1 ? 'rule' : 'rules'} · {counts.nodes} {counts.nodes === 1 ? 'node' : 'nodes'} · {counts.published} published</p>
             </div>
             <div class="actions">
+              <a class="btn small" href="#analysis/workflow-{workflow.id}">Analyze</a>
               <a class="btn small" href="#workflows/{workflow.id}"><Pencil />Edit</a>
               <button class="btn small" onclick={() => archive(workflow)}><Archive />Archive</button>
             </div>

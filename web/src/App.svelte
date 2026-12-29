@@ -2,22 +2,25 @@
   import { onMount } from 'svelte'
   import {
     AlertCircle, CircleCheck, FolderClosed, History as HistoryIcon, LayoutDashboard, ListOrdered,
-    LoaderCircle, Menu, Network, Server, Settings2, Workflow as WorkflowIcon, X,
+    LoaderCircle, Menu, Network, ScanSearch, Server, Settings2, Workflow as WorkflowIcon, X,
   } from '@lucide/svelte'
   import { action, api, app, connect, refresh } from './api.svelte'
   import mark from './conduit.svg'
   import Dialog from './Dialog.svelte'
   import Overview from './Overview.svelte'
   import Libraries from './Libraries.svelte'
+  import Analysis from './Analysis.svelte'
   import Queue from './Queue.svelte'
   import Workers from './Workers.svelte'
   import Workflows from './Workflows.svelte'
   import History from './History.svelte'
   import Settings from './Settings.svelte'
+  import Safety from './Safety.svelte'
 
   const pages = [
     { path: 'overview', name: 'Overview', icon: LayoutDashboard },
     { path: 'libraries', name: 'Libraries', icon: FolderClosed },
+    { path: 'analysis', name: 'Analysis', icon: ScanSearch },
     { path: 'queue', name: 'Queue', icon: ListOrdered },
     { path: 'workers', name: 'Workers', icon: Server },
     { path: 'workflows', name: 'Workflows', icon: WorkflowIcon },
@@ -45,10 +48,8 @@
 
   async function confirm() {
     const request = app.confirm!
-    // Revalidating a long video and copying it to the media filesystem can
-    // exceed the normal REST timeout. Keep that request alive until it finishes.
-    const ok = await action('confirm', () => api(request.path, request.method ? undefined : {},
-      request.method, request.validateOutput ? null : undefined), request.success, text => confirmError = text)
+    const ok = await action('confirm', () => api(request.path, request.method ? undefined : request.body ?? {},
+      request.method), request.success, text => confirmError = text)
     if (ok) {
       app.revision++
       dismiss()
@@ -116,7 +117,13 @@
 
 <div class="lg:ml-[226px] xl:ml-[244px]">
   <main id="content" bind:this={main} tabindex="-1" class="mx-auto max-w-[1540px] px-4 pt-6 pb-16 outline-none sm:px-7 sm:pt-9 xl:px-10 2xl:px-14">
-    {#if app.error}
+    {#if app.denied}
+      <section class="panel pad mt-12" role="alert">
+        <h1>Proxy access required</h1>
+        <p class="my-4">Sign in through the authorized proxy, then reconnect to Conduit.</p>
+        <button class="btn primary" onclick={() => location.reload()}>Reconnect</button>
+      </section>
+    {:else if app.error}
       <div class="error mb-5 items-center" role="alert"><AlertCircle size={18} />
         <div class="grow">Could not refresh server data. {app.error} {app.data ? 'Showing the last snapshot.' : ''}</div>
         <button class="btn small" onclick={() => refresh(true, 0)} disabled={app.refreshing}>Retry</button>
@@ -126,14 +133,24 @@
     {/if}
     {#if app.data}
       {const data = $derived(app.data)}
+      <Safety {data} page={page.path} history={page.path === 'settings' && section === 'safety'} />
+      {#if data.attentionCount}
+        <p class="error mb-5 flex-wrap">{data.attentionCount} file changes need attention.
+          <a href="#history/attention" class="link">Inspect changes</a>
+        </p>
+      {/if}
       {#if page.path === 'libraries'}<Libraries {data} adding={section === 'new'} />
+      {:else if page.path === 'analysis'}
+        {#key section}<Analysis {data} {section} />{/key}
       {:else if page.path === 'queue'}<Queue {data} />
       {:else if page.path === 'workers'}<Workers {data} />
       {:else if page.path === 'workflows'}<Workflows {data} {section} />
-      {:else if page.path === 'history'}<History {data} />
-      {:else if page.path === 'settings'}<Settings settings={data.settings} />
+      {:else if page.path === 'history'}
+        {#key section}<History {data} {section} />{/key}
+      {:else if page.path === 'settings'}
+        {#if section !== 'safety'}<Settings settings={data.settings} safety={data.safety} />{/if}
       {:else}<Overview {data} />{/if}
-    {:else if !app.error}
+    {:else if !app.error && !app.denied}
       <div role="status" class="row mt-32 justify-center text-muted"><LoaderCircle class="animate-spin" size={22} />Connecting to Conduit…</div>
     {/if}
   </main>

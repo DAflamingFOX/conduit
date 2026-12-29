@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -30,7 +30,11 @@ func (s *Server) complete(ctx context.Context, r protocol.Report) error {
 	if err != nil {
 		return err
 	}
-	if err = s.accept(ctx, r, x); err == nil {
+	if err := s.storageReady(); err != nil {
+		return err
+	}
+	evidence := store.FinishEvidence{Checks: make(map[string]store.ArtifactCheck), FailureKind: "validation"}
+	if err = s.accept(ctx, r, x, &evidence); err == nil {
 		return nil
 	}
 	if errors.Is(err, store.ErrLease) || errors.Is(err, store.ErrSession) || ctx.Err() != nil {
@@ -38,7 +42,11 @@ func (s *Server) complete(ctx context.Context, r protocol.Report) error {
 	}
 	// Do not expose an attempt's private token through UI-visible filesystem errors.
 	r.Error = "Output validation failed: " + strings.ReplaceAll(err.Error(), r.Token, "<lease>")
-	if err := s.db.Finish(r, nil); err != nil {
+	if strings.Contains(r.Error, "/") || len(r.Error) > 512 {
+		r.Error = "Output validation failed; inspect staged inventory and server checks"
+	}
+	evidence.Server = append(evidence.Server, engine.Finding{Kind: "integrity", Status: "fail", Reason: r.Error})
+	if err := s.db.Finish(r, nil, evidence); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: %s", errRejected, r.Error)
@@ -67,6 +75,9 @@ func (s *Server) unchanged(f store.File, previous os.FileInfo) error {
 // A process killed during upload or validation cannot run deferred cleanup.
 // Only reclaim private attempt directories; never traverse accepted results.
 func (s *Server) cleanUploads() error {
+	if err := s.reconcileUploads(); err != nil {
+		return err
+	}
 	for _, root := range []string{"incoming", ".validating"} {
 		dir, err := s.stage.Open(root)
 		if err != nil {
@@ -95,12 +106,16 @@ func (s *Server) cleanUploads() error {
 	return nil
 }
 
-func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Execution) error {
+func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Execution, evidence *store.FinishEvidence) error {
 	source, info, err := s.currentSource(x.Source)
 	if err != nil {
+		evidence.FailureKind = "sourceChanged"
 		return err
 	}
 	defer source.Close()
+	if !singleRegular(info) {
+		return errors.New("source has hard-link aliases")
+	}
 	plan, err := s.registry.Plan(x.Workflow, x.Source.LibraryID, x.Source.Metadata)
 	if err != nil {
 		return err
@@ -117,73 +132,162 @@ func (s *Server) accept(ctx context.Context, r protocol.Report, x store.Executio
 		if dir, err := s.stage.Lstat(incoming); err != nil || !dir.IsDir() {
 			return errors.New("missing incoming directory")
 		}
-		if err := s.stage.Rename(incoming, checking); err != nil {
+		if err := s.moveUpload(incoming, checking); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	cleanup := checking
-	defer func() {
-		if cleanup != "" && !(ctx.Err() != nil && cleanup == checking) {
-			s.stage.RemoveAll(cleanup)
+	names := make(map[string]uploadIdentity)
+	for _, op := range plan {
+		if n, _ := strconv.Atoi(op.Config["sampleDuration"]); n > 0 {
+			evidence.Sampled = true
 		}
-	}()
+		if op.Publish {
+			names[op.Filename()] = uploadIdentity{}
+		}
+	}
+	inventory, size, err := s.inventory(checking, names)
+	if err != nil {
+		return err
+	}
+	_, budget, err := protocol.Budget(plan, info.Size())
+	if err != nil || size > budget {
+		evidence.FailureKind = "storage"
+		return errors.New("upload exceeded staging budget")
+	}
+	u := store.UploadIntent{AttemptID: x.AttemptID, Token: r.Token, Inventory: inventory, Bytes: size}
 	dir, err := s.stage.OpenFile(checking, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	expected := 0
-	for _, op := range plan {
-		if op.Publish {
-			expected++
-		}
-	}
-	entries, err := dir.ReadDir(expected + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
+	sourceHash, err := digestFile(ctx, source)
+	if err != nil {
 		return err
 	}
-	if len(entries) != expected {
-		return fmt.Errorf("expected %d published outputs", expected)
-	}
-	outputs := make([]store.Artifact, 0, expected)
+	outputs := make([]store.Artifact, 0, len(names))
 	for _, op := range plan {
 		if !op.Publish {
 			continue
 		}
 		name := op.Filename()
 		out := path.Join(safefile.Path(dir), name)
-		if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), out, x.Source.Metadata); err != nil {
-			return fmt.Errorf("%s: %w", op.ID, err)
-		}
-		info, err := os.Lstat(out)
+		candidate, opened, err := safefile.OpenIn(s.stage, path.Join(checking, name))
 		if err != nil {
 			return err
 		}
-		outputs = append(outputs, store.Artifact{Step: op.ID, Path: path.Join(result, name), Size: info.Size(),
-			Replaceable: op.Replaceable && strings.EqualFold(op.Extension, path.Ext(x.Source.Path))})
+		defer candidate.Close()
+		if !singleRegular(opened) || fileIdentity(opened) != names[name] {
+			return errors.New("substituted upload")
+		}
+		start := len(evidence.Server)
+		record := func(f engine.Finding) { evidence.Server = append(evidence.Server, f) }
+		if err := s.registry.ValidateOutput(ctx, plan, op, safefile.Path(source), out, x.Source.Metadata, record); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if s.matchesUpload(checking, u) {
+				u.Path = rejectedPath(x.AttemptID)
+				u.State = "intent"
+				if e := s.db.BeginUploadMove(u); e != nil {
+					return e
+				}
+				if e := s.moveUpload(checking, u.Path); e != nil {
+					return e
+				}
+				if e := s.db.SetUploadState(u, "moved"); e != nil {
+					return e
+				}
+			}
+			return fmt.Errorf("%s: %w", op.ID, err)
+		}
+		hash, err := digestFile(ctx, candidate)
+		if err != nil {
+			return err
+		}
+		current, err := candidate.Stat()
+		if err != nil || !singleRegular(current) || fileIdentity(current) != names[name] {
+			return errors.New("output changed during verification")
+		}
+		record(engine.Finding{Step: op.ID, Kind: "integrity", Status: "pass", Reason: "Output validated and hashed"})
+		findings := evidence.Server[start:]
+		decision := artifactDecision(plan, op, findings, evidence.Sampled)
+		evidence.Checks[op.ID] = store.ArtifactCheck{SourceSHA256: sourceHash, OutputSHA256: hash, Decision: decision, Report: findings}
+		outputs = append(outputs, store.Artifact{Step: op.ID, Path: path.Join(result, name), Size: opened.Size(), Replaceable: op.Replaceable && strings.EqualFold(op.Extension, path.Ext(x.Source.Path))})
 	}
 	if err := s.unchanged(x.Source, info); err != nil {
+		evidence.FailureKind = "sourceChanged"
 		return err
+	}
+	if current, err := source.Stat(); err != nil || !singleRegular(current) || fileIdentity(info) != fileIdentity(current) {
+		return errors.New("source changed during verification")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.stage.Rename(checking, result); err != nil {
+	if !s.matchesUpload(checking, u) {
+		return errors.New("upload changed during verification")
+	}
+	if err := s.storageReady(); err != nil {
+		evidence.FailureKind = "storage"
 		return err
 	}
-	cleanup = result
-	if err := s.db.Finish(r, outputs); err != nil {
+	settings, err := s.db.Safety()
+	if err != nil {
 		return err
 	}
-	cleanup = ""
-	return nil
+	if !protocol.Fits(s.stageHealth.Snapshot(), 0, settings.FreePercent, 0) {
+		evidence.FailureKind = "storage"
+		return errors.New("staging free-space floor reached")
+	}
+	u.Path = result
+	u.State = "publishing"
+	if err := s.db.BeginUploadMove(u); err != nil {
+		return err
+	}
+	if err := s.moveUpload(checking, result); err != nil {
+		return err
+	}
+	if !s.matchesUpload(result, u) {
+		return errors.New("publication identity mismatch")
+	}
+	evidence.FailureKind = ""
+	return s.db.Finish(r, outputs, *evidence)
 }
 
-func replacementStep(plan engine.Plan, v store.Replacement) (engine.Operation, error) {
-	for _, op := range plan {
-		if op.ID == v.Artifact.Step && op.Publish && op.Replaceable && strings.EqualFold(op.Extension, path.Ext(v.Source.Path)) {
+func artifactDecision(plan engine.Plan, op engine.Operation, findings []engine.Finding, sampled bool) string {
+	if sampled || len(plan) != 1 || !op.Publish || !op.Replaceable || op.Passthrough || op.Input != "source" || op.Processor != "media.render" {
+		return "ineligible"
+	}
+	decision := "verified"
+	full := false
+	for _, f := range findings {
+		if f.Step != op.ID {
+			return "ineligible"
+		}
+		if f.Kind == "streams" && f.Status == "warning" && f.Reason == "Reviewed track removal" {
+			decision = "review"
+			continue
+		}
+		if f.Status != "pass" {
+			return "ineligible"
+		}
+		if f.Kind == "integrity" && f.Reason == "Full render verified" {
+			full = true
+		}
+	}
+	if !full {
+		return "ineligible"
+	}
+	return decision
+}
+
+func replacementStep(plan engine.Plan, v store.ChangeSource) (engine.Operation, error) {
+	if len(plan) == 1 {
+		op := plan[0]
+		decision := artifactDecision(plan, op, v.Check.Report, false)
+		if op.ID == v.Artifact.Step && decision != "ineligible" && decision == v.Check.Decision && strings.EqualFold(op.Extension, path.Ext(v.Source.Path)) {
 			return op, nil
 		}
 	}

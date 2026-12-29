@@ -37,7 +37,9 @@ func (e *events) send() {
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	expire := time.NewTimer(5 * time.Minute)
+	defer expire.Stop()
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch, unsubscribe := s.events.subscribe()
 	defer unsubscribe()
@@ -52,6 +54,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		select {
 		case <-ch:
+		case <-expire.C:
+			return
 		case <-s.ctx.Done():
 			return
 		case <-r.Context().Done():

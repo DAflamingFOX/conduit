@@ -35,9 +35,8 @@ func (transcode) Describe(c engine.Config, _ string) (engine.Spec, error) {
 		return engine.Spec{}, errors.New("container must be mp4 or mkv")
 	}
 	return engine.Spec{
-		Extension:   "." + c["container"],
-		Requires:    []string{encoderCapability(c["codec"])},
-		Replaceable: true,
+		Extension: "." + c["container"],
+		Requires:  []string{encoderCapability(c["codec"])},
 	}, nil
 }
 

@@ -1,24 +1,24 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestExclusiveCacheRecovery(t *testing.T) {
-	media, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer media.Close()
-	if f, err := acquireCache(media.Name(), media); err == nil {
-		f.Close()
+	c, _ := fixture(t)
+	c.CacheDir = c.MediaDir
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := Run(ctx, c); err == nil || ctx.Err() != nil {
 		t.Fatal("media accepted as scratch")
 	}
 	dir := t.TempDir()
-	first, err := acquireCache(dir, media)
+	first, err := acquireCache(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestExclusiveCacheRecovery(t *testing.T) {
 	if err := os.Mkdir(unrelated, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := acquireCache(dir, media); err == nil {
+	if f, err := acquireCache(dir); err == nil {
 		f.Close()
 		t.Fatal("two workers shared active scratch")
 	}
@@ -38,11 +38,19 @@ func TestExclusiveCacheRecovery(t *testing.T) {
 		t.Fatalf("active scratch removed: %v", err)
 	}
 	first.Close()
-	second, err := acquireCache(dir, media)
+	second, err := acquireCache(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := cleanCache(second, root); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(attempt); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("abandoned scratch retained")
 	}

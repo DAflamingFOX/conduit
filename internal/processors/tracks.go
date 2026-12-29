@@ -17,12 +17,15 @@ import (
 type trackSettings struct {
 	AudioMode, AudioLanguages, NativeLanguages   string
 	KeepNative, KeepCommentary, KeepUnknownAudio bool
-	StereoMix                                   bool
-	MixCodec                                    string
-	MixBitrate                                  int
+	StereoMix                                    bool
+	MixCodec                                     string
+	MixBitrate                                   int
 	SubtitleMode, SubtitleLanguages              string
 	KeepUnknownSubtitles, KeepForced             bool
-	Container                                   string
+	Container                                    string
+	keep                                         map[int]bool
+	verified                                     map[int]int
+	notes                                        map[int]selectionNote
 }
 
 // Don't let the BCP 47 parser interpret two languages as one extlang tag.
@@ -122,7 +125,7 @@ func trackTitle(s *stream) string {
 	}
 	// MP4 track labels live in the handler name. Ignore muxer defaults.
 	name := trackTag(s.Tags, "handler_name")
-	if name == "SoundHandler" || name == "SubtitleHandler" {
+	if name == "SoundHandler" || name == "SubtitleHandler" || name == "VideoHandler" {
 		return ""
 	}
 	return name
@@ -178,10 +181,33 @@ func uncertainLanguage(s *stream, code string) bool {
 
 var commentaryTitle = regexp.MustCompile(`(?i)\bcommentary\b`)
 
+type selectionNote struct {
+	reason, evidence string
+	uncertain        bool
+}
+
+func (c trackSettings) note(s *stream, reason, evidence string, uncertain bool) {
+	if c.notes != nil {
+		c.notes[s.Index] = selectionNote{reason, evidence, uncertain}
+	}
+}
+
+func commentary(s *stream) bool {
+	return s.Disposition.Comment != 0 || commentaryTitle.MatchString(trackTitle(s))
+}
+
 // A default track or the first audio stream need not be the original. A native
 // language must have a credible, non-dubbed track before excluding others.
 func audioDrops(m media, c trackSettings, sets trackLanguages) (map[int]bool, error) {
 	if c.AudioMode == "all" {
+		if c.notes != nil {
+			for i := range m.Streams {
+				s := &m.Streams[i]
+				if s.Type == "audio" {
+					c.note(s, "All audio selected", "Audio policy", false)
+				}
+			}
+		}
 		return nil, nil
 	}
 	var original string
@@ -223,7 +249,7 @@ func audioDrops(m media, c trackSettings, sets trackLanguages) (map[int]bool, er
 		if c.KeepNative {
 			if s.Disposition.Original != 0 {
 				if uncertain || s.Disposition.Dub != 0 {
-					return nil, nil
+					conflict = true
 				}
 				claim(code)
 			}
@@ -231,13 +257,25 @@ func audioDrops(m media, c trackSettings, sets trackLanguages) (map[int]bool, er
 				present[code] = true
 			}
 		}
-		if sets.audio[code] || (uncertain && c.KeepUnknownAudio) ||
-			(c.KeepCommentary && (s.Disposition.Comment != 0 || commentaryTitle.MatchString(trackTitle(s)))) {
-			continue
+		switch {
+		case c.keep[s.Index]:
+			c.note(s, "Protected by local review", "Index or native language correction", uncertain)
+		case c.StereoMix && stereo(s) && c.unprovenMix(m, s):
+			c.note(s, "Preserve possible stereo mix", "No matching verified provenance", uncertain)
+		case uncertain && (c.KeepUnknownAudio || c.KeepNative):
+			c.note(s, "Preserve uncertain language", "Missing or conflicting language evidence", true)
+		case sets.audio[code]:
+			c.note(s, "Selected audio language", "Language tag: "+code, false)
+		case c.KeepCommentary && commentary(s):
+			c.note(s, "Preserve commentary", "Commentary disposition or title", false)
+		default:
+			candidates = append(candidates, candidate{s, code})
 		}
-		candidates = append(candidates, candidate{s, code})
 	}
 	if c.KeepNative && (conflict || (original != "" && !present[original])) {
+		for _, t := range candidates {
+			c.note(t.source, "Preserve possible original", "Conflicting or unsupported original language claim", true)
+		}
 		return nil, nil
 	}
 	matched := original != ""
@@ -251,16 +289,26 @@ func audioDrops(m media, c trackSettings, sets trackLanguages) (map[int]bool, er
 	for _, t := range candidates {
 		if c.KeepNative {
 			if !matched && t.source.Disposition.Dub == 0 {
+				c.note(t.source, "Preserve possible original", "No reliable native language claim", true)
 				continue
 			}
 			if sets.native[t.code] || (original != "" && original == t.code) {
+				evidence := "Configured native language: " + t.code
+				if original == t.code {
+					evidence = "Original language tag or disposition: " + original
+				}
+				c.note(t.source, "Preserve native language", evidence, false)
 				continue
 			}
 		}
+		c.note(t.source, "Audio outside selection", "Language tag: "+t.code, false)
 		drop[t.source.Index] = true
 	}
 	if count > 0 && len(drop) == count {
 		if c.KeepNative && !matched {
+			for _, t := range candidates {
+				c.note(t.source, "Preserve last audio", "No reliable native language claim", true)
+			}
 			return nil, nil
 		}
 		return nil, errors.New("audio language selection would remove every audio track")
@@ -272,6 +320,7 @@ type plannedTrack struct {
 	source       *stream
 	codec, title string
 	mixBitrate   int
+	mixTag       string
 	mp4, primary bool
 }
 
@@ -299,6 +348,11 @@ func planTracks(m media, c trackSettings) (trackPlan, error) {
 		return nil, err
 	}
 	var plan trackPlan
+	audioOrdinal := 0
+	var retainedMixTags map[int]string
+	if len(c.verified) > 0 && c.Container == "mkv" {
+		retainedMixTags = make(map[int]string, len(c.verified))
+	}
 	for i := range m.Streams {
 		s := &m.Streams[i]
 		t := plannedTrack{source: s, codec: "copy", mp4: c.Container == "mp4", primary: s.Disposition.Default != 0}
@@ -318,14 +372,24 @@ func planTracks(m media, c trackSettings) (trackPlan, error) {
 				}
 			}
 		case "subtitle":
-			if c.SubtitleMode == "none" {
+			code := languageCode(trackTag(s.Tags, "language"))
+			switch {
+			case c.keep[s.Index]:
+				c.note(s, "Protected by local review", "Index correction", false)
+			case c.SubtitleMode == "none":
+				c.note(s, "Subtitles disabled", "Subtitle policy", false)
 				continue
-			}
-			if c.SubtitleMode == "languages" && !(c.KeepForced && s.Disposition.Forced != 0) {
-				code := languageCode(trackTag(s.Tags, "language"))
-				if !sets.subtitles[code] && !(c.KeepUnknownSubtitles && uncertainLanguage(s, code)) {
-					continue
-				}
+			case c.SubtitleMode == "all":
+				c.note(s, "All subtitles selected", "Subtitle policy", false)
+			case c.KeepForced && s.Disposition.Forced != 0:
+				c.note(s, "Preserve forced subtitle", "Forced disposition", false)
+			case c.KeepUnknownSubtitles && uncertainLanguage(s, code):
+				c.note(s, "Preserve uncertain language", "Missing or conflicting language evidence", true)
+			case sets.subtitles[code]:
+				c.note(s, "Selected subtitle language", "Language tag: "+code, false)
+			default:
+				c.note(s, "Subtitle outside selection", "Language tag: "+code, false)
+				continue
 			}
 			if t.mp4 && s.Codec != "mov_text" {
 				switch s.Codec {
@@ -346,9 +410,25 @@ func planTracks(m media, c trackSettings) (trackPlan, error) {
 			return nil, fmt.Errorf("unknown codec for %s stream %d", s.Type, s.Index)
 		}
 		t.title = trackTitle(s)
+		t.mixTag = retainedMixTags[s.Index]
 		plan = append(plan, t)
-		if s.Type == "audio" && c.StereoMix && !stereo(s) {
+		if s.Type != "audio" {
+			continue
+		}
+		ordinal := audioOrdinal
+		audioOrdinal++
+		if c.StereoMix && !stereo(s) {
+			if mix, ok := c.verified[s.Index]; ok && !drop[mix] {
+				if retainedMixTags != nil {
+					retainedMixTags[mix] = mixIdentity(ordinal, c.MixCodec, c.MixBitrate)
+				}
+				continue
+			}
 			t.codec, t.mixBitrate, t.primary = c.MixCodec, c.MixBitrate, false
+			if !t.mp4 {
+				t.mixTag = mixIdentity(ordinal, t.codec, t.mixBitrate)
+			}
+			audioOrdinal++
 			label := "Stereo AAC"
 			if t.codec == "libopus" {
 				label = "Stereo Opus"
@@ -400,6 +480,9 @@ func (p trackPlan) options() []string {
 		args = append(args, "-map", "0:"+strconv.Itoa(s.Index), "-c"+spec, t.codec)
 		if t.mixBitrate != 0 {
 			args = append(args, "-ac"+spec, "2", "-channel_layout"+spec, "stereo", "-b"+spec, strconv.Itoa(t.mixBitrate)+"k")
+		}
+		if t.mixTag != "" {
+			args = append(args, "-metadata:s"+spec, "CONDUIT_MIX_OF="+t.mixTag)
 		}
 		// Modify only default; retain inherited accessibility and role flags.
 		disposition := "-default"
@@ -462,19 +545,26 @@ func (p trackPlan) validate(result media) error {
 		if s.Type != in.Type || s.Codec != codec {
 			return fmt.Errorf("expected %s stream %d to be %s", in.Type, s.Index, codec)
 		}
+		if t.mixTag != "" && trackTag(s.Tags, "CONDUIT_MIX_OF") != t.mixTag {
+			return fmt.Errorf("incorrect mix mapping on audio stream %d", s.Index)
+		}
 		if t.mixBitrate != 0 {
 			if !stereo(s) {
 				return fmt.Errorf("audio stream %d is not stereo", s.Index)
 			}
-		} else if s.Type == "audio" && s.Channels != in.Channels {
-			return fmt.Errorf("channel count changed for audio stream %d", s.Index)
+		} else if s.Type == "audio" && (s.Channels != in.Channels || s.ChannelLayout != in.ChannelLayout || s.SampleRate != in.SampleRate) {
+			return fmt.Errorf("audio layout or sample rate changed for stream %d", s.Index)
 		}
 		if !sameTrackLanguage(trackTag(in.Tags, "language"), trackTag(s.Tags, "language")) || trackTitle(s) != t.title {
 			return fmt.Errorf("language or title changed for %s stream %d", s.Type, s.Index)
 		}
 		a, b := in.Disposition, s.Disposition
-		if t.primary != (b.Default != 0) || a.Forced != b.Forced || a.Comment != b.Comment || a.Dub != b.Dub ||
-			a.HearingImpaired != b.HearingImpaired || a.VisualImpaired != b.VisualImpaired || a.Original != b.Original {
+		if t.primary {
+			a.Default = 1
+		} else {
+			a.Default = 0
+		}
+		if a != b {
 			return fmt.Errorf("unexpected disposition on %s stream %d", s.Type, s.Index)
 		}
 	}

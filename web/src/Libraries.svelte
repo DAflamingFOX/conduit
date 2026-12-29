@@ -123,11 +123,19 @@
               </div>
               <div class="actions">
                 <button class="btn small" onclick={() => browse(library.id)} disabled={busy}>Browse</button>
+                <a class="btn small" href="#analysis/library-{library.id}">Analyze</a>
                 <button class="btn small" disabled={scanning} onclick={() => scan(library.id)}><RefreshCw class={scanning ? 'animate-spin' : ''} />Scan</button>
                 <button class="icon-btn danger" aria-label="Remove {library.name}" title="Remove library" disabled={scanning || busy} onclick={() => remove(library)}><Trash2 /></button>
               </div>
             </div>
             {#if library.error}<p class="error mt-3">{library.error}</p>{/if}
+            {#if library.error?.startsWith('Library became empty;')}
+              <button class="btn small danger mt-3" disabled={scanning} onclick={() => app.confirm = {
+                title: 'Accept an empty library?',
+                description: `Verify that ${mediaPath(library.path)} is mounted and intentionally empty. If this new scan finds no files, all ${count(library.fileCount)} indexed files in “${library.name}” will be marked missing.`,
+                label: 'Scan and accept empty', path: `/libraries/${library.id}/scan`, body: { confirmEmpty: true }, success: 'Library scan started.',
+              }}>Confirm empty scan</button>
+            {/if}
           </div>
         {/each}
       </div>

@@ -33,6 +33,7 @@ func fixture(t *testing.T) (Config, protocol.Lease) {
 	}
 	l := protocol.Lease{
 		JobID: 13, Token: strings.Repeat("a", 48), Path: "sample.txt", TTLSeconds: 1,
+		CacheBudgetBytes: 12, StageBudgetBytes: 6, FreePercent: 1,
 		Metadata: engine.Metadata{"file.ext": ".txt", "file.size": "6", "file.mtimeNs": strconv.FormatInt(info.ModTime().UnixNano(), 10)},
 		Workflow: engine.Workflow{Name: "Copy", Steps: []engine.Step{
 			{ID: "private", Input: "source", Processor: "file.copy"},
@@ -57,15 +58,26 @@ func runWorker(t *testing.T, c Config, handle func(http.ResponseWriter, *http.Re
 		}
 		if r.URL.Path == protocol.WorkerAPI+"register" {
 			var reg protocol.Registration
-			if err := json.NewDecoder(r.Body).Decode(&reg); err != nil || reg.ID != c.ID || reg.Name != c.ID || !slices.Contains(reg.Capabilities, "file.copy") {
+			if err := json.NewDecoder(r.Body).Decode(&reg); err != nil || reg.ID != c.ID || reg.Name != c.ID ||
+				!slices.Contains(reg.Capabilities, "file.copy") || !slices.Contains(reg.Capabilities, protocol.SafetyCapability) {
 				t.Errorf("invalid registration: %+v, %v", reg, err)
 			}
 			json.NewEncoder(w).Encode(protocol.Session{WorkerID: reg.ID, Session: fmt.Sprint(sessions.Add(1))})
 			return
 		}
 		var report protocol.Report
-		if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.WorkerID != c.ID || report.Session.Session != fmt.Sprint(sessions.Load()) {
-			t.Errorf("invalid session: %+v, %v", report.Session, err)
+		decoder := json.NewDecoder(r.Body)
+		if r.URL.Path == protocol.WorkerAPI+"claim" {
+			var claim protocol.ClaimRequest
+			if err := decoder.Decode(&claim); err != nil || !claim.MediaHealthy || !claim.Cache.Healthy || !claim.Incoming.Healthy {
+				t.Errorf("invalid measurements: %+v, %v", claim, err)
+			}
+			report.Session = claim.Session
+		} else if err := decoder.Decode(&report); err != nil {
+			t.Error(err)
+		}
+		if report.WorkerID != c.ID || report.Session.Session != fmt.Sprint(sessions.Load()) {
+			t.Errorf("invalid session: %+v", report.Session)
 		}
 		handle(w, r, report, stop)
 	}))
@@ -203,7 +215,8 @@ func TestCompletedUploadBelongsToServer(t *testing.T) {
 
 func TestPartialUploadIsRemoved(t *testing.T) {
 	c, lease := fixture(t)
-	incoming, err := openIncoming(c.StagingDir)
+	lease.StageBudgetBytes = 7
+	incoming, err := openIncoming(c.StagingDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,10 +241,12 @@ func TestPartialUploadIsRemoved(t *testing.T) {
 }
 
 func TestUnsafeOrStaleLeaseFailsWithoutPublishing(t *testing.T) {
-	for _, problem := range []string{"escaped source", "escaped token", "stale revision"} {
+	for _, problem := range []string{"escaped source", "escaped token", "stale revision", "lost mount", "capacity overflow"} {
 		t.Run(problem, func(t *testing.T) {
 			c, lease := fixture(t)
 			switch problem {
+			case "capacity overflow":
+				lease.CacheBudgetBytes = 1<<63 - 1
 			case "escaped source":
 				external := filepath.Join(t.TempDir(), "secret")
 				if err := os.WriteFile(external, []byte("secret"), 0600); err != nil {
@@ -251,8 +266,19 @@ func TestUnsafeOrStaleLeaseFailsWithoutPublishing(t *testing.T) {
 			err := runWorker(t, c, func(w http.ResponseWriter, r *http.Request, p protocol.Report, stop context.CancelFunc) {
 				switch r.URL.Path {
 				case protocol.WorkerAPI + "claim":
+					if problem == "lost mount" {
+						if err := os.Remove(filepath.Join(c.StagingDir, "incoming")); err != nil {
+							t.Error(err)
+						}
+					}
 					json.NewEncoder(w).Encode(lease)
 				case protocol.WorkerAPI + "fail":
+					if (problem == "capacity overflow" || problem == "lost mount") && p.FailureKind != "storage" {
+						t.Errorf("expected storage failure, got %q", p.FailureKind)
+					}
+					if problem == "stale revision" && p.FailureKind != "sourceChanged" {
+						t.Errorf("expected source change, got %q", p.FailureKind)
+					}
 					failed.Store(p.Error != "" && p.Token == lease.Token)
 					stop()
 				default:
@@ -262,6 +288,10 @@ func TestUnsafeOrStaleLeaseFailsWithoutPublishing(t *testing.T) {
 			})
 			if err != nil || !failed.Load() {
 				t.Fatalf("unsafe lease was not reported: %v", err)
+			}
+			if problem == "lost mount" {
+				assertEmpty(t, c.CacheDir, c.StagingDir)
+				return
 			}
 			assertEmpty(t, c.CacheDir, filepath.Join(c.StagingDir, "incoming"))
 		})
@@ -276,7 +306,7 @@ func TestIncomingCannotAliasResults(t *testing.T) {
 	if err := os.Symlink("results", filepath.Join(staging, "incoming")); err != nil {
 		t.Fatal(err)
 	}
-	if incoming, err := openIncoming(staging); err == nil {
+	if incoming, err := openIncoming(staging, true); err == nil {
 		incoming.Close()
 		t.Fatal("accepted a symlink into results")
 	}

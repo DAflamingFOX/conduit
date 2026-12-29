@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +18,7 @@ import (
 
 	"conduit/internal/engine"
 	"conduit/internal/protocol"
+	"conduit/internal/safefile"
 	"conduit/internal/store"
 	"conduit/internal/worker"
 )
@@ -38,14 +38,32 @@ func checked(t *testing.T, err error) {
 	}
 }
 
+func proxyFixture(t *testing.T, cfg *Config) {
+	t.Helper()
+	cfg.AdminUsers = "operator"
+	cfg.AdminProxyTokenFile = filepath.Join(t.TempDir(), "proxy")
+	checked(t, os.WriteFile(cfg.AdminProxyTokenFile, []byte(strings.Repeat("a", 64)+"\n"), 0600))
+}
+
+func proxyHeaders(r *http.Request) {
+	r.Header.Set("X-Conduit-Proxy-Token", strings.Repeat("a", 64))
+	r.Header.Set("X-Conduit-User", "operator")
+}
+
 func newSite(t *testing.T, replace bool) *site {
 	t.Helper()
 	cfg := Config{MediaDir: t.TempDir(), StagingDir: t.TempDir(), ConfigDir: t.TempDir(), WorkerToken: "integration-secret", EnableReplacement: replace}
+	proxyFixture(t, &cfg)
 	app, err := New(t.Context(), cfg)
 	checked(t, err)
 	srv := httptest.NewServer(app)
 	t.Cleanup(func() { srv.Close(); checked(t, app.Close()) })
-	return &site{T: t, app: app, url: srv.URL, cfg: cfg, cache: t.TempDir()}
+	s := &site{T: t, app: app, url: srv.URL, cfg: cfg, cache: t.TempDir()}
+	settings, err := app.db.Safety()
+	checked(t, err)
+	settings.CacheFloorGB = 0
+	s.request("PUT", "/api/safety", settings, nil, 200)
+	return s
 }
 
 func (s *site) request(method, path string, body, response any, status int) []byte {
@@ -55,8 +73,12 @@ func (s *site) request(method, path string, body, response any, status int) []by
 	r, err := http.NewRequestWithContext(s.Context(), method, s.url+path, bytes.NewReader(raw))
 	checked(s.T, err)
 	r.Header.Set("Content-Type", "application/json")
-	if strings.HasPrefix(path, protocol.WorkerAPI) && status != 401 {
-		r.Header.Set("Authorization", "Bearer "+s.cfg.WorkerToken)
+	if strings.HasPrefix(path, protocol.WorkerAPI) {
+		if status != 401 {
+			r.Header.Set("Authorization", "Bearer "+s.cfg.WorkerToken)
+		}
+	} else {
+		proxyHeaders(r)
 	}
 	res, err := http.DefaultClient.Do(r)
 	checked(s.T, err)
@@ -70,6 +92,11 @@ func (s *site) request(method, path string, body, response any, status int) []by
 		checked(s.T, json.Unmarshal(data, response))
 	}
 	return data
+}
+
+func testClaim(session protocol.Session) protocol.ClaimRequest {
+	c := safefile.Capacity{Available: 1 << 39, Total: 1 << 40, Healthy: true, Pool: "test"}
+	return protocol.ClaimRequest{Session: session, Cache: c, Incoming: c, MediaHealthy: true}
 }
 
 func (s *site) state() store.State {
@@ -131,7 +158,7 @@ func (s *site) startWorker() {
 func TestScanAndDistributedWorkflow(t *testing.T) {
 	s := newSite(t, false)
 	s.request("POST", "/api/worker/register", struct{}{}, nil, 401)
-	s.request("POST", "/api/artifacts/1/replace", struct{}{}, nil, 403)
+	s.request("POST", "/api/artifacts/1/replace", struct{}{}, nil, 404)
 	checked(t, os.WriteFile(filepath.Join(s.cfg.MediaDir, "input.txt"), []byte("local data"), 0644))
 	checked(t, os.Symlink(s.cfg.ConfigDir, filepath.Join(s.cfg.MediaDir, "external")))
 	for _, bad := range []string{"/etc", "../", "external"} {
@@ -195,19 +222,23 @@ func TestLeaseFencingAndUntrustedResults(t *testing.T) {
 	f := s.library(engine.Workflow{Name: "Copy", Steps: []engine.Step{{ID: "copy", Input: "source", Processor: "file.copy", Publish: true}}})
 	s.request("POST", "/api/jobs", map[string]int64{"fileId": f.ID, "workflowId": 1}, nil, 200)
 	var session protocol.Session
-	s.request("POST", "/api/worker/register", protocol.Registration{ID: "node", Name: "node", Capabilities: []string{"file.copy"}}, &session, 200)
-	s.request("POST", "/api/workers/node/pause", map[string]bool{"paused": true}, nil, 200)
-	s.request("POST", "/api/worker/claim", session, nil, 204)
-	s.request("POST", "/api/workers/node/pause", map[string]bool{"paused": false}, nil, 200)
+	s.request("POST", "/api/worker/register", protocol.Registration{ID: "worker-1", Name: "node", Capabilities: []string{"file.copy", "conduit.safety.v1"}}, &session, 200)
+	s.request("POST", "/api/workers/worker-1/pause", map[string]bool{"paused": true}, nil, 200)
+	s.request("POST", "/api/worker/claim", testClaim(session), nil, 204)
+	s.request("POST", "/api/workers/worker-1/pause", map[string]bool{"paused": false}, nil, 200)
 	var l protocol.Lease
-	s.request("POST", "/api/worker/claim", session, &l, 200)
+	s.request("POST", "/api/worker/claim", testClaim(session), &l, 200)
 	r := protocol.Report{Session: session, Token: l.Token, Progress: .7, Step: "copy"}
 	s.request("POST", "/api/worker/heartbeat", r, nil, 204)
 	s.request("POST", "/api/jobs/1/cancel", struct{}{}, nil, 200)
 	s.request("POST", "/api/worker/complete", r, nil, 409)
+	settings, err := s.app.db.Safety()
+	checked(t, err)
+	settings.FailureLimit = 10
+	s.request("PUT", "/api/safety", settings, nil, 200)
 	for _, kind := range []string{"link", "extra", "corrupt", "missing"} {
 		s.request("POST", "/api/jobs/1/retry", struct{}{}, nil, 200)
-		s.request("POST", "/api/worker/claim", session, &l, 200)
+		s.request("POST", "/api/worker/claim", testClaim(session), &l, 200)
 		s.request("POST", "/api/worker/heartbeat", r, nil, 409)
 		r.Token = l.Token
 		dir := filepath.Join(s.cfg.StagingDir, "incoming", l.Token)
@@ -246,6 +277,7 @@ func TestSSEAndOriginProtection(t *testing.T) {
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, "GET", s.url+"/api/events", nil)
 	checked(t, err)
+	proxyHeaders(request)
 	res, err := http.DefaultClient.Do(request)
 	checked(t, err)
 	defer res.Body.Close()
@@ -264,6 +296,7 @@ func TestSSEAndOriginProtection(t *testing.T) {
 	readEvent()
 	r, err := http.NewRequestWithContext(ctx, "PUT", s.url+"/api/settings", strings.NewReader(`{"scanInterval":10,"maxAttempts":1}`))
 	checked(t, err)
+	proxyHeaders(r)
 	r.Header.Set("Origin", "https://not-conduit.invalid")
 	blocked, err := http.DefaultClient.Do(r)
 	checked(t, err)
@@ -273,7 +306,7 @@ func TestSSEAndOriginProtection(t *testing.T) {
 	}
 }
 
-func TestTranscodeAndExplicitPromotion(t *testing.T) {
+func TestTranscodeReportStagingOnly(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
@@ -294,7 +327,7 @@ func TestTranscodeAndExplicitPromotion(t *testing.T) {
 	}
 	s.startWorker()
 	j := s.waitState(func(v store.State) bool { return len(v.Recent) > 0 }).Recent[0]
-	if j.Status != "succeeded" || len(j.Artifacts) != 1 || !j.Artifacts[0].Replaceable {
+	if j.Status != "succeeded" || len(j.Artifacts) != 1 || j.Artifacts[0].Replaceable {
 		t.Fatalf("transcode: %+v", j)
 	}
 	unchanged, err := os.ReadFile(original)
@@ -302,30 +335,9 @@ func TestTranscodeAndExplicitPromotion(t *testing.T) {
 	if !bytes.Equal(unchanged, before) {
 		t.Fatal("original changed before confirmation")
 	}
-	a := j.Artifacts[0]
-	endpoint := fmt.Sprintf("/api/artifacts/%d/replace", a.ID)
-	stage := filepath.Join(s.cfg.StagingDir, a.Path)
-	valid, err := os.ReadFile(stage)
-	checked(t, err)
-	checked(t, os.WriteFile(stage, make([]byte, len(valid)), 0600))
-	s.request("POST", endpoint, struct{}{}, nil, 422)
-	unchanged, err = os.ReadFile(original)
-	checked(t, err)
-	if !bytes.Equal(unchanged, before) {
-		t.Fatal("invalid staged bytes replaced original")
-	}
-	checked(t, os.WriteFile(stage, valid, 0600))
-	s.request("POST", endpoint, struct{}{}, nil, 200)
-	s.request("POST", endpoint, struct{}{}, nil, 409)
-	got, err := os.ReadFile(original)
-	checked(t, err)
-	backup, err := os.ReadFile(filepath.Join(s.cfg.MediaDir, ".conduit-backup-1"))
-	checked(t, err)
-	if !bytes.Equal(got, valid) || !bytes.Equal(backup, before) {
-		t.Fatal("source or backup mismatch")
-	}
-	v := s.scan()
-	if v.Stats.Files != 1 || len(v.Jobs) != 0 || v.Stats.Succeeded != 1 || !v.Recent[0].Artifacts[0].Replaced {
-		t.Fatalf("loop after promotion: %+v", v)
+	var report store.JobReport
+	s.request("GET", "/api/jobs/1/report", nil, &report, 200)
+	if len(report.Artifacts) != 1 || report.Artifacts[0].Decision != "ineligible" || len(report.Artifacts[0].OutputSHA256) != 64 {
+		t.Fatalf("legacy transcode must remain staging-only: %+v", report)
 	}
 }

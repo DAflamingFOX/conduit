@@ -99,6 +99,7 @@
   {@render bypass('dolbyVision', 'Dolby Vision')}
   <p class="hint">Dolby Vision is never re-encoded, even with HDR10 encoding enabled.</p>
   {@render bypass('unsafeVideo', 'Other unsafe video')}
+  {@render toggle('protectLossless', 'Protect lossless sources', false, 'Apply the unsafe video policy to lossless sources. Re-encoded lossless sources are staging only.')}
   <p class="hint">Applies to sources such as interlaced video or video with transparency.</p>
 {/snippet}
 
@@ -178,7 +179,9 @@
   {:else if processor === 'media.quality'}
     {@render threshold('meanSSIM', 'Minimum mean SSIM')}
     {@render threshold('worstSSIM', 'Minimum worst-frame SSIM')}
-    <p class="hint">Structural similarity (SSIM) compares every frame with the source and adds processing time. Set each minimum from 0 (off) to 1 (identical). The mean covers the whole video; the worst frame is the lowest score. All enabled checks must pass.</p>
+    {@render threshold('p01SSIM', 'Minimum 1st-percentile SSIM')}
+    {@render threshold('sceneSSIM', 'Minimum worst-scene mean SSIM')}
+    <p class="hint">Structural similarity (SSIM) compares every frame with the source. Set each minimum from 0 (off) to 1 (identical). All enabled checks must pass. The 1st percentile measures the bottom 1% of frames. Scene checks use source cuts and report the five lowest scene averages for review. Set separate limits on SDR and HDR routes. Scores don’t guarantee visual quality.</p>
   {:else if processor === 'media.adaptive'}
     {@render toggle('adaptive', 'Retry oversized video', false, 'Increase CRF to reduce size. Higher CRF can lower quality, and each retry encodes the video again.')}
     {#if config.adaptive === 'true'}

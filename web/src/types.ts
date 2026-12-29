@@ -49,7 +49,45 @@ export interface Workflow {
   steps: Step[]
 }
 
+export interface Capacity {
+  available: number
+  total: number
+  healthy: boolean
+  reason: string
+  pool: string
+}
+
+export interface SafetySettings {
+  freePercent: number
+  cacheFloorGB: number
+  failureLimit: number
+  rejectionPercent: number
+  failedRetentionDays: number
+  dailyReplacements: number
+  backupDays: number
+  autoPurgeBackups: boolean
+}
+
+export interface SafetyStatus extends SafetySettings {
+  holds: SafetyEvent[]
+  media: Capacity
+  stage: Capacity
+  markers: boolean
+}
+
+export interface SafetyEvent {
+  id: number
+  created: number
+  cleared: number
+  scope: string
+  subject: string
+  kind: string
+  reason: string
+}
+
 export interface Worker {
+  credential: 'active' | 'revoked' | 'unassigned'
+  registered: boolean
   id: string
   name: string
   capabilities: string[]
@@ -57,6 +95,9 @@ export interface Worker {
   lastSeen: number
   online: boolean
   paused: boolean
+  measured: number
+  blocked: string
+  admission: { cache: Capacity; incoming: Capacity; stage: Capacity; mediaHealthy: boolean }
 }
 
 export type Status = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -70,13 +111,62 @@ interface Attempt {
   error: string
 }
 
-export interface Artifact {
+export type ChangeAction = 'install' | 'restore' | 'purge' | 'retire'
+
+export interface ChangeItem {
+  id: number
+  batchId: number
+  artifactId: number
+  fileId: number
+  workflowId: number
+  version: number
+  analysisId: number
+  path: string
+  action: ChangeAction
+  phase: string
+  oldHash: string
+  newHash: string
+  relativeBackup: string
+  beforeBytes: number
+  afterBytes: number
+  reservedBytes: number
+  created: number
+  finished: number
+  backupExpires: number
+  backupState: string
+  error: string
+  warnings: string[] | null
+  removed: number[] | null
+  blocked: string
+}
+
+export interface Review {
+  reviewId: string
+  expires: number
+  items: ChangeItem[]
+}
+
+export interface ChangeBatch {
+  id: number
+  action: ChangeAction
+  actor: string
+  state: string
+  items: ChangeItem[]
+}
+
+interface Lifecycle {
+  replaced: boolean
+  retired: boolean
+  backupState: '' | 'installed' | 'restored' | 'purged' | 'legacy'
+  backupExpires: number
+}
+
+export interface Artifact extends Lifecycle {
   id: number
   step: string
   path: string
   size: number
   replaceable: boolean
-  replaced: boolean
 }
 
 export interface Job {
@@ -97,6 +187,54 @@ export interface Job {
   artifacts: Artifact[]
 }
 
+export interface Finding {
+  step: string
+  kind: 'plan' | 'trial' | 'streams' | 'picture' | 'timing' | 'decode' | 'quality' | 'size' | 'hdr' | 'fallback' | 'integrity'
+  status: 'pass' | 'fail' | 'warning' | 'skipped' | 'notRun'
+  reason: string
+  data?: {
+    tracks?: {
+      index: number
+      outputIndex?: number
+      kind: string
+      action: 'copy' | 'encode' | 'drop' | 'mix' | 'convert'
+      beforeBytes?: number
+      afterBytes?: number
+      reason: string
+    }[]
+    scenes?: { start: number; end: number; frames: number; meanSSIM: number }[]
+    trial?: number
+    maxTrials?: number
+    [field: string]: unknown
+  }
+}
+
+export interface JobReport {
+  jobId: number
+  fileId: number
+  workflowId: number
+  version: number
+  inputBytes?: number
+  status: Status
+  attempts: (Omit<Attempt, 'error'> & {
+    failureKind: string
+    available: boolean
+    peakMemoryBytes?: number
+    worker: Finding[]
+    server: Finding[]
+    rejectionState: string
+  })[]
+  artifacts: (Lifecycle & {
+    id: number
+    step: string
+    size: number
+    decision: 'verified' | 'review' | 'ineligible' | 'unavailable'
+    sourceSHA256: string
+    outputSHA256: string
+    report: Finding[]
+  })[]
+}
+
 export interface Settings {
   scanInterval: number
   maxAttempts: number
@@ -104,6 +242,12 @@ export interface Settings {
 }
 
 export interface Snapshot {
+  changeRevision: number
+  attentionCount: number
+  holds: SafetyEvent[]
+  safetyRevision: number
+  safety: SafetySettings
+  analysisRevision: number
   libraries: Library[]
   workflows: Workflow[]
   workers: Worker[]
@@ -120,5 +264,86 @@ export interface Snapshot {
     cancelled: number
     online: number
     outputBytes: number
+  }
+}
+
+export interface AnalysisSummary {
+  id: number
+  libraryId: number
+  generation: number
+  workflowId: number
+  version: number
+  status: 'running' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+  created: number
+  finished: number
+  error: string
+  total: number
+  processed: number
+  totals: Record<string, number>
+  bytes: number
+  estimate: { covered: number; elapsedMs?: number; savingsBytes?: number }
+  current: boolean
+}
+
+interface StreamDecision {
+  index: number
+  kind: string
+  codec: string
+  language: string
+  tag: string
+  label: string
+  layout: string
+  channels: number
+  default: boolean
+  forced: boolean
+  original: boolean
+  dub: boolean
+  commentary: boolean
+  action: 'copy' | 'mix' | 'convert' | 'drop'
+  evidence: string
+  reason: string
+  outputCodec: string
+  outputLabel: string
+  outputDefault: boolean
+  uncertain: boolean
+}
+
+interface RenderPreview {
+  videoAction: string
+  profile: string
+  container: string
+  chapters: string
+  streams: StreamDecision[]
+}
+
+export interface AnalysisItem {
+  analysisId: number
+  fileId: number
+  revision: string
+  path: string
+  category: string
+  size: number
+  excluded: boolean
+  reviewed: boolean
+  jobId: number
+  overrides: { keepIndices: number[]; nativeLanguages: string }
+  details: {
+    protected: boolean
+    cacheBudgetBytes?: number
+    stageBudgetBytes?: number
+    needsReview: boolean
+    provisional: boolean
+    duplicate: boolean
+    correctable: boolean
+    reasons: string[]
+    required: string[]
+    workers: string[]
+    operations: {
+      id: string
+      kind: string
+      config: Record<string, string>
+      outputs: string[]
+      preview?: { category: string; reasons: string[]; details?: RenderPreview }
+    }[]
   }
 }

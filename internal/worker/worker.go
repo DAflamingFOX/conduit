@@ -20,10 +20,12 @@ import (
 	"conduit/internal/engine"
 	"conduit/internal/processors"
 	"conduit/internal/protocol"
+	"conduit/internal/safefile"
 )
 
 type Config struct {
 	ServerURL, Token, ID, Name, MediaDir, CacheDir, StagingDir string
+	MediaCheckPath, MediaCheckSHA256, StagingCheckSHA256       string
 }
 
 var workerID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
@@ -60,6 +62,8 @@ type worker struct {
 	registry     engine.Registry
 	media        *os.Root
 	incoming     *os.Root
+	cache        *os.File
+	volumes      volumes
 }
 
 // Run registers, polls and processes at most one lease at a time. Cancelling ctx
@@ -73,20 +77,47 @@ func Run(ctx context.Context, c Config) error {
 		return err
 	}
 	defer media.Close()
-	cache, err := acquireCache(c.CacheDir, media)
+	mediaMarker, stageMarker, err := safefile.Markers(c.MediaCheckPath, c.MediaCheckSHA256, c.StagingCheckSHA256)
 	if err != nil {
 		return err
 	}
-	defer cache.Close()
-	incoming, err := openIncoming(c.StagingDir)
+	incoming, err := openIncoming(c.StagingDir, stageMarker.Path == "")
 	if err != nil {
 		return err
 	}
 	defer incoming.Close()
+	cache, err := acquireCache(c.CacheDir)
+	if err != nil {
+		return err
+	}
+	defer cache.Close()
+	cacheRoot, err := os.OpenRoot(c.CacheDir)
+	if err != nil {
+		return err
+	}
+	defer cacheRoot.Close()
+	if err := safefile.Distinct(media, incoming, cacheRoot); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var v volumes
+	if v.media, err = safefile.Watch(ctx, media, mediaMarker); err != nil {
+		return err
+	}
+	if v.incoming, err = safefile.Watch(ctx, incoming, stageMarker); err != nil {
+		return err
+	}
+	if v.cache, err = safefile.Watch(ctx, cacheRoot, safefile.Marker{}); err != nil {
+		return err
+	}
+	if err := cleanCache(cache, cacheRoot); err != nil {
+		return err
+	}
 	capabilities, hardware := processors.Discover(ctx)
 	w := worker{
-		config: c, registry: processors.New(), media: media, incoming: incoming,
-		registration: protocol.Registration{ID: c.ID, Name: c.Name, Capabilities: capabilities, Hardware: hardware},
+		config: c, registry: processors.New(), media: media, incoming: incoming, cache: cache, volumes: v,
+		registration: protocol.Registration{ID: c.ID, Name: c.Name, Capabilities: append(capabilities, protocol.SafetyCapability), Hardware: hardware},
 		client:       http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	return w.serve(ctx)
@@ -130,7 +161,9 @@ func (w *worker) poll(ctx context.Context, session *protocol.Session) error {
 		log.Printf("registered worker %s", s.WorkerID)
 	}
 	var lease *protocol.Lease
-	if err := w.post(ctx, "claim", session, &lease); err != nil {
+	claim := w.volumes.measure(ctx)
+	claim.Session = *session
+	if err := w.post(ctx, "claim", claim, &lease); err != nil {
 		return err
 	}
 	if lease == nil {

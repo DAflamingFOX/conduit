@@ -107,17 +107,21 @@ func (s *Store) Enqueue(fileID, workflowID int64) (int64, error) {
 	return id, err
 }
 
-// AutoQueue works from the scan's workflow snapshot. The SQL guard rejects versions
-// edited or archived during a scan, and excludes all server-promoted revisions.
-func (s *Store) AutoQueue(f File, workflows []engine.Workflow) error {
+// AutoQueueFiltered checks for no-ops outside transactions. The SQL guard rejects
+// versions edited or archived during a scan, and excludes promoted revisions.
+func (s *Store) AutoQueueFiltered(f File, workflows []engine.Workflow, skip func(engine.Plan) bool) error {
 	for _, w := range workflows {
 		if !w.Automatic {
 			continue
 		}
-		if _, err := s.registry.Plan(w, f.LibraryID, f.Metadata); err == engine.ErrNotApplicable {
+		plan, err := s.registry.Plan(w, f.LibraryID, f.Metadata)
+		if err == engine.ErrNotApplicable {
 			continue
 		} else if err != nil {
 			return err
+		}
+		if skip != nil && skip(plan) {
+			continue
 		}
 		if _, err := insertJob(s.db, f, w, s.millis(), true); err != nil {
 			return err
@@ -131,9 +135,11 @@ func insertJob(db reader, f File, w engine.Workflow, now int64, automatic bool) 
 	err := db.QueryRow(`INSERT INTO jobs(file_id,revision,metadata,workflow_id,version,status,priority,created)
 		SELECT ?,?,?,?,?,'queued',coalesce((SELECT max(priority) FROM jobs WHERE status='queued'),0)+1,?
 		WHERE EXISTS(SELECT 1 FROM workflows WHERE id=? AND version=? AND NOT archived)
-		AND NOT EXISTS(SELECT 1 FROM promotions WHERE file_id=? AND (pending OR (? AND revision=?)))
+		AND EXISTS(SELECT 1 FROM files f WHERE f.id=? AND f.present AND f.revision=?
+			AND NOT EXISTS(SELECT 1 FROM fenced_files WHERE file_id=f.id)
+			AND NOT (? AND EXISTS(SELECT 1 FROM managed_revisions WHERE file_id=f.id AND revision=f.revision)))
 		ON CONFLICT(file_id,revision,workflow_id,version) DO NOTHING RETURNING id`,
-		f.ID, f.Revision, encode(f.Metadata), w.ID, w.Version, now, w.ID, w.Version, f.ID, automatic, f.Revision).Scan(&id)
+		f.ID, f.Revision, encode(f.Metadata), w.ID, w.Version, now, w.ID, w.Version, f.ID, f.Revision, automatic).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}

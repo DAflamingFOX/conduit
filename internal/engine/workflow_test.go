@@ -31,6 +31,7 @@ func (p transform) Run(_ context.Context, t Task) error {
 }
 
 func (p transform) Validate(_ context.Context, t Task) error {
+	t.Find("integrity", "pass", "Checking transformed content", nil)
 	if p.passthrough {
 		return nil
 	}
@@ -73,7 +74,7 @@ func TestBranchingAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var progress []float64
-	if err := reg.Execute(t.Context(), plan, source, tmp, m, func(_ string, f float64) { progress = append(progress, f) }); err != nil {
+	if err := reg.Execute(t.Context(), plan, source, tmp, m, func(_ string, f float64) { progress = append(progress, f) }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.IsSorted(progress) || progress[0] != 0 || progress[len(progress)-1] != 1 {
@@ -85,13 +86,17 @@ func TestBranchingAndValidation(t *testing.T) {
 		}
 	}
 	out := filepath.Join(tmp, "result.out")
-	if err := reg.ValidateOutput(t.Context(), plan, plan[1], source, out, m); err != nil {
+	var findings []Finding
+	if err := reg.ValidateOutput(t.Context(), plan, plan[1], source, out, m, func(f Finding) { findings = append(findings, f) }); err != nil {
 		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Step != plan[1].ID {
+		t.Fatalf("lost published step during passthrough resolution: %+v", findings)
 	}
 	if err := os.WriteFile(out, []byte("bad"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.ValidateOutput(t.Context(), plan, plan[1], source, out, m); err == nil {
+	if err := reg.ValidateOutput(t.Context(), plan, plan[1], source, out, m, nil); err == nil {
 		t.Fatal("copy bypassed original transform validator")
 	}
 }

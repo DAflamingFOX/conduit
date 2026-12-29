@@ -25,7 +25,7 @@ func privatePaths(cfg Config) ([]os.FileInfo, error) {
 		return nil, err
 	}
 	var excluded []os.FileInfo
-	for _, name := range []string{cfg.ConfigDir, cfg.StagingDir, cfg.TokenFile} {
+	for _, name := range []string{cfg.ConfigDir, cfg.StagingDir, cfg.TokenFile, cfg.AdminProxyTokenFile} {
 		if name == "" {
 			continue
 		}
@@ -72,7 +72,10 @@ func (s *Server) addLibrary(name, dir string) (store.Library, error) {
 	return s.db.AddLibrary(name, dir)
 }
 
-func (s *Server) startScan(id int64) error {
+func (s *Server) startScan(id int64, confirmEmpty bool) error {
+	if err := s.storageReady(); err != nil {
+		return err
+	}
 	scan, err := s.db.BeginScan(id)
 	if err != nil {
 		return err
@@ -82,6 +85,21 @@ func (s *Server) startScan(id int64) error {
 		s.indexMu.RLock()
 		defer s.indexMu.RUnlock()
 		err := s.walk(s.ctx, scan)
+		if err == nil {
+			err = s.storageReady()
+		}
+		if err == nil {
+			if info, e := s.media.Lstat(scan.Path); e != nil || !info.IsDir() {
+				err = errors.New("library directory disappeared during scan")
+			}
+		}
+		if err == nil && !confirmEmpty {
+			var empty bool
+			empty, err = s.db.ScanWouldEmpty(scan)
+			if empty && err == nil {
+				err = errors.New("Library became empty; verify storage and confirm an empty scan")
+			}
+		}
 		if err != nil {
 			slog.Warn("scan interrupted", "library", scan.LibraryID, "error", err)
 		}
@@ -150,22 +168,55 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 		}
 		f := fileRecord(name, info)
 		f.LibraryID = scan.LibraryID
-		cached, err := s.db.Cached(&f)
+		var source *os.File
+		var opened fs.FileInfo
+		cached, err := s.db.Cached(&f, func() (string, error) {
+			var err error
+			source, opened, err = safefile.OpenIn(s.media, name)
+			if err != nil {
+				return "", err
+			}
+			if !singleRegular(opened) || !os.SameFile(info, opened) || revision(opened) != f.Revision {
+				return "", fmt.Errorf("%s changed while opening managed file", name)
+			}
+			hash, err := digestFile(ctx, source)
+			if err != nil {
+				return "", err
+			}
+			current, err := s.media.Lstat(name)
+			if err != nil || !singleRegular(current) || !os.SameFile(opened, current) || revision(current) != f.Revision {
+				return "", fmt.Errorf("%s changed during managed digest check", name)
+			}
+			return hash, nil
+		})
+		if source != nil {
+			defer source.Close()
+		}
 		if err != nil {
 			return err
 		}
 		// Refresh pre-graph video metadata once on rescan, without changing
 		// the file revision or the metadata pinned by existing jobs.
 		if !cached || (f.Metadata["media.videoCodec"] != "" && f.Metadata["media.dynamicRange"] == "") {
-			source, opened, err := safefile.OpenIn(s.media, name)
-			if err != nil {
-				return err
+			if source == nil {
+				source, opened, err = safefile.OpenIn(s.media, name)
+				if err != nil {
+					return err
+				}
+				defer source.Close()
+				if !os.SameFile(info, opened) || revision(opened) != f.Revision {
+					return fmt.Errorf("%s changed while opening", name)
+				}
 			}
-			defer source.Close()
-			if !os.SameFile(info, opened) || revision(opened) != f.Revision {
-				return fmt.Errorf("%s changed while opening", name)
-			}
+			verified := f.Metadata["media.verifiedDigest"]
+			mixes := f.Metadata["media.verifiedMixes"]
 			s.analyze(ctx, &f, source, opened)
+			if verified != "" {
+				f.Metadata["media.verifiedDigest"] = verified
+				if mixes != "" {
+					f.Metadata["media.verifiedMixes"] = mixes
+				}
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -176,7 +227,16 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 		if err := s.db.Index(scan, &f); err != nil {
 			return err
 		}
-		if err := s.db.AutoQueue(f, workflows); err != nil {
+		if err := s.db.AutoQueueFiltered(f, workflows, func(plan engine.Plan) bool {
+			if len(plan) != 1 || plan[0].Input != "source" || !plan[0].Publish {
+				return false
+			}
+			if _, ok := s.registry[plan[0].Processor].(engine.Previewer); !ok {
+				return false
+			}
+			item, err := s.project(ctx, f, plan, nil, store.AnalysisOverrides{})
+			return err == nil && item.Category == "compliant"
+		}); err != nil {
 			return err
 		}
 		count++

@@ -1,10 +1,44 @@
 <script lang="ts">
   import { Clock3, RotateCcw, Save, ShieldCheck } from '@lucide/svelte'
   import { action, api, app } from './api.svelte'
-  import type { Settings } from './types'
+  import type { Settings, SafetySettings } from './types'
   import Header from './Header.svelte'
+  import Dialog from './Dialog.svelte'
+  import { count, date } from './format'
 
-  let { settings }: { settings: Settings } = $props()
+  let { settings, safety }: { settings: Settings; safety: SafetySettings } = $props()
+  const fields = [
+    ['freePercent', 'Minimum free space (%)', 1, 90, 'Keep this share of each writable volume free.'],
+    ['cacheFloorGB', 'Cache floor (decimal GB)', 0, 10000, 'Cache keeps the greater of this floor and the percentage above.'],
+    ['failureLimit', 'Consecutive failures', 1, 20, 'Hold a worker after processor failures or expiries, or a workflow version after validation rejections.'],
+    ['rejectionPercent', 'Rejection threshold (%)', 1, 100, 'Hold a workflow version at this rejection rate over its last 20 validation decisions.'],
+    ['failedRetentionDays', 'Failed output retention (days)', 1, 365, 'Retire rejected candidates only. Successful outputs are not automatically removed.'],
+    ['dailyReplacements', 'Replacement limit per 24 hours', 1, 1000, 'Limit installations, not restores.'],
+    ['backupDays', 'Minimum backup retention (days)', 1, 3650, 'Keep originals for at least this long.'],
+  ] as const
+  let changes = $state<SafetySettings>()
+  let safetyError = $state('')
+  let policy = $derived(changes ?? safety)
+  const saving = $derived(app.pending.has('safety'))
+
+  let purge = $state<{ count: number; cutoff: number }>()
+  async function saveSafety(event: SubmitEvent) {
+    event.preventDefault()
+    safetyError = ''
+    if (policy.autoPurgeBackups && (!safety.autoPurgeBackups || policy.backupDays < safety.backupDays)) {
+      await action('safety', async () => {
+        purge = await api(`/changes/purge-preview?backupDays=${policy.backupDays}`)
+      }, '', text => safetyError = text)
+      return
+    }
+    await commitPolicy()
+  }
+
+  async function commitPolicy() {
+    purge = undefined
+    const saved = await action('safety', () => api('/safety', policy, 'PUT'), 'Safety settings saved.', text => safetyError = text)
+    if (saved) changes = undefined
+  }
   const busy = $derived(app.pending.has('settings'))
   let draft = $derived({ scanInterval: settings.scanInterval, maxAttempts: settings.maxAttempts })
   let edited = $state<{ scanInterval: number; maxAttempts: number }>()
@@ -48,6 +82,28 @@
       <button class="btn primary" disabled={busy || !edited}><Save />{busy ? 'Saving…' : 'Save settings'}</button>
     </div>
   </form>
+  <form class="panel" onsubmit={saveSafety}>
+    <div class="panel-head"><h2>Safety limits</h2><a class="link" href="#settings/safety">Server drain &amp; safety events</a></div>
+    <fieldset class="grid min-w-0 gap-5 p-5 sm:grid-cols-2" disabled={saving}>
+      {#each fields as [key, label, min, max, help]}
+        <div>
+          <label>{label}<input type="number" required {min} {max} step="1" aria-describedby={key} value={policy[key]}
+            oninput={event => changes = { ...policy, [key]: event.currentTarget.valueAsNumber }} /></label>
+          <p class="hint mt-1" id={key}>{help}</p>
+        </div>
+      {/each}
+      <div>
+        <label class="row"><input type="checkbox" disabled={!settings.replacementEnabled && !policy.autoPurgeBackups}
+          checked={policy.autoPurgeBackups} onchange={event => changes = { ...policy, autoPurgeBackups: event.currentTarget.checked }} />Automatically purge backups</label>
+        <p class="hint mt-1">Permanently deletes eligible originals after retention without further review. Requires verified storage and replacement enabled.</p>
+      </div>
+    </fieldset>
+    {#if safetyError}<p class="error mx-5 mb-4" role="alert">{safetyError}</p>{/if}
+    <div class="actions border-t border-line px-5 py-4">
+      <button class="btn" type="button" disabled={saving || !changes} onclick={() => { changes = undefined; safetyError = '' }}>Discard changes</button>
+      <button class="btn primary" disabled={saving || !changes}><Save />{saving ? 'Saving…' : 'Save safety limits'}</button>
+    </div>
+  </form>
   <section class="panel pad">
     <div class="row flex-wrap justify-between"><h2 class="row"><ShieldCheck size={19} class="text-accent" />Source replacement</h2>
       <span class="tag">{settings.replacementEnabled ? 'Enabled' : 'Disabled'} · Server controlled</span>
@@ -58,3 +114,16 @@
     </p>
   </section>
 </div>
+
+{#if purge}
+  <Dialog title="Allow automatic backup deletion?" close={() => purge = undefined}>
+    <div class="stack">
+      <p>Conduit will permanently delete eligible original backups without asking again. This removes the option to restore those files.</p>
+      <p>Current candidates: <strong>{count(purge.count)}</strong>. Cutoff: {date(purge.cutoff)} ({policy.backupDays} days). Existing retention deadlines cannot be shortened. More files may qualify later.</p>
+      <div class="actions">
+        <button class="btn" onclick={() => purge = undefined}>Cancel</button>
+        <button class="btn danger" onclick={commitPolicy}>Allow automatic deletion</button>
+      </div>
+    </div>
+  </Dialog>
+{/if}

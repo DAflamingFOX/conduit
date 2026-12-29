@@ -1,6 +1,6 @@
 services:
   server:
-    image: ${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-server:${CONDUIT_TAG:-latest}
+    image: "${SERVER_IMAGE:-${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-server:${CONDUIT_TAG:-local}}"
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true
@@ -10,9 +10,21 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
     environment:
+      ADMIN_PROXY_TOKEN_FILE: /run/conduit-proxy-token
+      ADMIN_USERS: "${ADMIN_USERS:?set ADMIN_USERS}"
       WORKER_TOKEN_FILE: /run/conduit/worker-token
+      BOOTSTRAP_WORKER_ID: "${WORKER_ID:-worker-1}"
       ENABLE_REPLACEMENT: "${ENABLE_REPLACEMENT:-false}"
+      MEDIA_CHECK_PATH: "${MEDIA_CHECK_PATH:-}"
+      MEDIA_CHECK_SHA256: "${MEDIA_CHECK_SHA256:-}"
+      STAGING_CHECK_SHA256: "${STAGING_CHECK_SHA256:-}"
     volumes:
+      - type: bind
+        source: "${ADMIN_PROXY_TOKEN_PATH:?set ADMIN_PROXY_TOKEN_PATH}"
+        target: /run/conduit-proxy-token
+        read_only: true
+        bind:
+          create_host_path: false
       - ${CONFIG_PATH:-./data/config}:/config
       - ${AUTH_PATH:-./data/auth}:/run/conduit
       - ${MEDIA_PATH:-./data/media}:/media:${SERVER_MEDIA_MODE:-ro}
@@ -26,7 +38,7 @@ services:
       start_period: 10s
 
   worker:
-    image: ${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-worker:${CONDUIT_TAG:-latest}
+    image: "${WORKER_IMAGE:-${DOCKERHUB_NAMESPACE:-daflamingfox}/conduit-worker:${CONDUIT_TAG:-local}}"
     depends_on:
       server:
         condition: service_healthy
@@ -39,7 +51,10 @@ services:
     environment:
       SERVER_URL: http://server:8080
       WORKER_TOKEN_FILE: /run/conduit/worker-token
-      WORKER_ID: "${WORKER_ID:-}"
+      WORKER_ID: "${WORKER_ID:-worker-1}"
+      MEDIA_CHECK_PATH: "${MEDIA_CHECK_PATH:-}"
+      MEDIA_CHECK_SHA256: "${MEDIA_CHECK_SHA256:-}"
+      STAGING_CHECK_SHA256: "${STAGING_CHECK_SHA256:-}"
       WORKER_NAME: "${WORKER_NAME:-}"
     volumes:
       - ${AUTH_PATH:-./data/auth}:/run/conduit:ro

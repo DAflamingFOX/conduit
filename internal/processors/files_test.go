@@ -82,7 +82,7 @@ func TestGzipAfterPrivateCopyMustMatchSource(t *testing.T) {
 	if err := registry["file.gzip"].Run(t.Context(), engine.Task{Input: other, Output: result}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.ValidateOutput(t.Context(), plan, plan[1], source, result, nil); err == nil {
+	if err := registry.ValidateOutput(t.Context(), plan, plan[1], source, result, nil, nil); err == nil {
 		t.Fatal("valid gzip of unrelated content accepted through a copy step")
 	}
 }

@@ -46,7 +46,11 @@ func ffmpeg(ctx context.Context, in *os.File, enc *encode) (stats, error) {
 		args = append(args, "-ss", strconv.Itoa(enc.seek))
 	}
 	args = append(args, inputArgs()...)
-	args = append(args, "-map", "0:V:0", "-threads:v", "2", "-threads:a", "1")
+	video := "0:V:0"
+	if enc == nil {
+		video = "0:V"
+	}
+	args = append(args, "-map", video, "-threads:v", "2", "-threads:a", "1")
 	files := []*os.File{in}
 	if enc != nil {
 		args = append(args, enc.options...)

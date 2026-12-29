@@ -47,7 +47,12 @@ func fixture(t *testing.T) (*Store, File, engine.Workflow) {
 }
 func register(t *testing.T, s *Store, id, encoder string) protocol.Session {
 	t.Helper()
-	return must(s.Register(protocol.Registration{ID: id, Name: id, Capabilities: []string{"encode", encoder}}))
+	return enroll(s, protocol.Registration{ID: id, Name: id, Capabilities: []string{protocol.SafetyCapability, "encode", encoder}})
+}
+
+func enroll(s *Store, w protocol.Registration) protocol.Session {
+	key := must(s.Credential(w.ID, "issue"))
+	return must(s.Register(w, must(s.AuthenticateWorker(w.ID, key))))
 }
 
 func TestAtomicClaimsExpiryAndLateResults(t *testing.T) {
@@ -55,7 +60,7 @@ func TestAtomicClaimsExpiryAndLateResults(t *testing.T) {
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	id := must(s.Enqueue(f.ID, w.ID))
-	if l := must(s.Claim(register(t, s, "wrong", "hevc"))); l != nil {
+	if l := must(s.Claim(register(t, s, "wrong", "hevc"), ample())); l != nil {
 		t.Fatal("incompatible worker claimed job")
 	}
 	a, b := register(t, s, "a", "h264"), register(t, s, "b", "h264")
@@ -63,7 +68,7 @@ func TestAtomicClaimsExpiryAndLateResults(t *testing.T) {
 	claimed := make(chan protocol.Report, 2)
 	for _, worker := range []protocol.Session{a, b} {
 		wg.Go(func() {
-			l, err := s.Claim(worker)
+			l, err := s.Claim(worker, ample())
 			if err != nil {
 				t.Error(err)
 				return
@@ -92,22 +97,22 @@ func TestAtomicClaimsExpiryAndLateResults(t *testing.T) {
 	if err := s.Heartbeat(r); !errors.Is(err, ErrLease) {
 		t.Fatalf("expired heartbeat: %v", err)
 	}
-	if err := s.Finish(r, []Artifact{{Step: "convert", Path: "late"}}); !errors.Is(err, ErrLease) {
+	if err := s.Finish(r, []Artifact{{Step: "convert", Path: "late"}}, FinishEvidence{}); !errors.Is(err, ErrLease) {
 		t.Fatalf("expired finish: %v", err)
 	}
 	if n := must(s.Expire()); n != 1 {
 		t.Fatal("missed expiry")
 	}
-	l := must(s.Claim(a))
+	l := must(s.Claim(a, ample()))
 	if l == nil || l.JobID != id || l.Token == r.Token {
 		t.Fatal("job not reassigned with new token")
 	}
-	if err := s.Finish(r, []Artifact{{Step: "convert", Path: "late"}}); !errors.Is(err, ErrLease) {
+	if err := s.Finish(r, []Artifact{{Step: "convert", Path: "late"}}, FinishEvidence{}); !errors.Is(err, ErrLease) {
 		t.Fatalf("stale result: %v", err)
 	}
 	r = protocol.Report{Session: a, Token: l.Token}
-	ok(t, s.Finish(r, []Artifact{{Step: "convert", Path: "right", Size: 12, Replaceable: true}}))
-	if err := s.Finish(r, []Artifact{{Path: "duplicate"}}); !errors.Is(err, ErrLease) {
+	ok(t, s.Finish(r, []Artifact{{Step: "convert", Path: "right", Size: 12, Replaceable: true}}, FinishEvidence{}))
+	if err := s.Finish(r, []Artifact{{Path: "duplicate"}}, FinishEvidence{}); !errors.Is(err, ErrLease) {
 		t.Fatal(err)
 	}
 	j := must(s.History("input", 10, 0)).Items[0]
@@ -137,11 +142,11 @@ func TestQueueOrderingVersionsAndRetry(t *testing.T) {
 	}
 	worker := register(t, s, "worker", "h264")
 	ok(t, s.Pause(worker.WorkerID, true))
-	if l := must(s.Claim(worker)); l != nil {
+	if l := must(s.Claim(worker, ample())); l != nil {
 		t.Fatal("paused worker claimed")
 	}
 	ok(t, s.Pause(worker.WorkerID, false))
-	l := must(s.Claim(worker))
+	l := must(s.Claim(worker, ample()))
 	if l.Workflow.Name != "First" || l.Workflow.Version != 1 {
 		t.Fatal("edit changed queued workflow")
 	}
@@ -150,11 +155,11 @@ func TestQueueOrderingVersionsAndRetry(t *testing.T) {
 		t.Fatal("cancelled lease accepted")
 	}
 	ok(t, s.Retry(first))
-	l = must(s.Claim(worker))
+	l = must(s.Claim(worker, ample()))
 	if l.JobID != second || l.Workflow.Version != secondVersion.Version {
 		t.Fatal("retry skipped queue")
 	}
-	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token, Error: "encoder failure"}, nil))
+	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token, Error: "encoder failure"}, nil, FinishEvidence{}))
 	ok(t, s.Retry(second))
 	ok(t, s.ArchiveWorkflow(w.ID))
 	state := must(s.State())
@@ -166,22 +171,35 @@ func TestQueueOrderingVersionsAndRetry(t *testing.T) {
 func TestReconciliationAndManagedRevision(t *testing.T) {
 	s, f, w := fixture(t)
 	for range 2 {
-		ok(t, s.AutoQueue(f, []engine.Workflow{w}))
+		ok(t, s.AutoQueueFiltered(f, []engine.Workflow{w}, nil))
 	}
 	if n := must(s.State()).Stats.Queued; n != 1 {
 		t.Fatalf("duplicate jobs: %d", n)
 	}
 	worker := register(t, s, "worker", "h264")
-	l := must(s.Claim(worker))
-	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token}, []Artifact{{Step: "convert", Path: "out", Replaceable: true}}))
+	l := must(s.Claim(worker, ample()))
+	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token}, []Artifact{{Step: "convert", Path: "out", Replaceable: true}}, verifiedEvidence()))
 	artifact := must(s.History("", 1, 0)).Items[0].Artifacts[0]
-	v := must(s.Replacement(artifact.ID))
-	f.Revision = "promoted"
-	ok(t, s.StartPromotion(v, f.Revision))
-	ok(t, s.ResolvePromotion(artifact.ID, &f))
-	ok(t, s.AutoQueue(f, []engine.Workflow{w}))
-	if len(must(s.State()).Jobs) != 0 {
-		t.Fatal("processed output automatically requeued")
+	digest := verifiedEvidence().Checks["convert"].OutputSHA256
+	const mixes = `[{"original":1,"mix":2,"codec":"aac","bitrate":160}]`
+	must(s.db.Exec(`INSERT INTO managed_revisions(file_id,revision,digest,artifact_id,kind,mixes)
+		VALUES(?,?,?,?,?,?)`, f.ID, f.Revision, digest, artifact.ID, "install", mixes))
+	w = must(s.SaveWorkflow(w))
+	f.Metadata = nil
+	if !must(s.Cached(&f, func() (string, error) { return digest, nil })) ||
+		f.Metadata["media.verifiedMixes"] != mixes || f.Metadata["media.verifiedDigest"] != digest {
+		t.Fatalf("missing verified mix provenance: %v", f.Metadata)
+	}
+	for _, kind := range []string{"install", "restore", "legacy"} {
+		must(s.db.Exec(`UPDATE managed_revisions SET kind=?,digest=CASE WHEN ?='legacy' THEN '' ELSE digest END`, kind, kind))
+		ok(t, s.AutoQueueFiltered(f, []engine.Workflow{w}, nil))
+		if len(must(s.State()).Jobs) != 0 {
+			t.Fatalf("%s automatically requeued for new version", kind)
+		}
+	}
+	f.Metadata = nil
+	if must(s.Cached(&f, nil)) || f.Metadata["media.verifiedMixes"] != "" {
+		t.Fatal("trusted unverified legacy metadata")
 	}
 	scan := must(s.BeginScan(f.LibraryID))
 	ok(t, s.FinishScan(scan, errors.New("share disconnected")))
@@ -195,6 +213,73 @@ func TestReconciliationAndManagedRevision(t *testing.T) {
 	}
 }
 
+func TestManagedDigestCollisionFencesJobs(t *testing.T) {
+	s, f, w := fixture(t)
+	must(s.Enqueue(f.ID, w.ID))
+	worker := register(t, s, "worker", "h264")
+	l := must(s.Claim(worker, ample()))
+	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token}, []Artifact{{Step: "convert", Path: "out", Replaceable: true}}, verifiedEvidence()))
+	artifact := must(s.History("", 1, 0)).Items[0].Artifacts[0]
+	check := verifiedEvidence().Checks["convert"]
+	must(s.db.Exec(`INSERT INTO managed_revisions(file_id,revision,digest,artifact_id,kind)
+		VALUES(?,?,?,?,'restore')`, f.ID, f.Revision, check.SourceSHA256, artifact.ID))
+	w = must(s.SaveWorkflow(w))
+	job := must(s.Enqueue(f.ID, w.ID))
+	scan := must(s.BeginScan(f.LibraryID))
+	_, err := s.Cached(&f, func() (string, error) { return check.OutputSHA256, nil })
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("accepted colliding managed revision: %v", err)
+	}
+	ok(t, s.FinishScan(scan, err))
+	if len(must(s.Files(0, "", 1, 0)).Items[0].Metadata) != 0 || must(s.Claim(worker, ample())) != nil {
+		t.Fatal("stale metadata or claim survived managed conflict")
+	}
+	ok(t, s.Cancel(job))
+	if err := s.Retry(job); !errors.Is(err, ErrConflict) {
+		t.Fatalf("retry bypassed managed conflict: %v", err)
+	}
+	scan = must(s.BeginScan(f.LibraryID))
+	if must(s.Cached(&f, func() (string, error) { return check.SourceSHA256, nil })) {
+		t.Fatal("reused invalidated metadata")
+	}
+	ok(t, s.Index(scan, &f))
+	ok(t, s.FinishScan(scan, nil))
+	ok(t, s.Retry(job))
+}
+
+func TestChangeAttentionFencesLibraryAndHistory(t *testing.T) {
+	s, f, w := fixture(t)
+	must(s.Enqueue(f.ID, w.ID))
+	worker := register(t, s, "worker", "h264")
+	l := must(s.Claim(worker, ample()))
+	ok(t, s.Finish(protocol.Report{Session: worker, Token: l.Token}, []Artifact{{Step: "convert", Path: "out", Replaceable: true}}, verifiedEvidence()))
+	filter := ChangeFilter{WorkflowID: w.ID, Version: w.Version}
+	artifact := must(s.FilteredHistory("", 1, 0, filter)).Items[0].Artifacts[0]
+	if !artifact.Replaceable {
+		t.Fatal("expected eligible artifact before reservation")
+	}
+	batch := must(must(s.db.Exec(`INSERT INTO change_batches(actor,action,created) VALUES('operator','install',?)`, s.millis())).LastInsertId())
+	must(s.db.Exec(`INSERT INTO file_changes(batch_id,file_id,artifact_id,action,phase,created)
+		VALUES(?,?,?,'install','attention',?)`, batch, f.ID, artifact.ID, s.millis()))
+	if _, err := s.BeginScan(f.LibraryID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("scan bypassed unresolved change: %v", err)
+	}
+	if err := s.ArchiveLibrary(f.LibraryID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("archive bypassed unresolved change: %v", err)
+	}
+	if must(s.FilteredHistory("", 1, 0, filter)).Items[0].Artifacts[0].Replaceable {
+		t.Fatal("offered install during recovery")
+	}
+	filter.Version++
+	if page := must(s.FilteredHistory("", 1, 0, filter)); page.Total != 0 || len(page.Items) != 0 {
+		t.Fatal("history included wrong version")
+	}
+	w = must(s.SaveWorkflow(w))
+	if _, err := s.Enqueue(f.ID, w.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("enqueue bypassed recovery: %v", err)
+	}
+}
+
 func TestRestartRecoveryAndBoundedExpiry(t *testing.T) {
 	s, f, w := fixture(t)
 	var seq int
@@ -203,7 +288,7 @@ func TestRestartRecoveryAndBoundedExpiry(t *testing.T) {
 	ok(t, s.SetSettings(Settings{MaxAttempts: 1, ScanInterval: 5}))
 	id := must(s.Enqueue(f.ID, w.ID))
 	worker := register(t, s, "worker", "h264")
-	l := must(s.Claim(worker))
+	l := must(s.Claim(worker, ample()))
 	must(s.BeginScan(f.LibraryID))
 	ok(t, s.Close())
 	s = must(Open(path, s.registry))
@@ -213,7 +298,7 @@ func TestRestartRecoveryAndBoundedExpiry(t *testing.T) {
 		t.Fatalf("lost restart state: %+v", state)
 	}
 	old := protocol.Report{Session: worker, Token: l.Token}
-	register(t, s, "worker", "h264")
+	must(s.Register(state.Workers[0].Registration, worker.Generation))
 	if err := s.Heartbeat(old); !errors.Is(err, ErrSession) {
 		t.Fatalf("prior session: %v", err)
 	}

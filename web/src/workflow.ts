@@ -7,9 +7,9 @@ export const maxDepth = 8
 export const fileProcessors: Processor[] = ['file.copy', 'file.gzip', 'media.transcode', 'media.thumbnail', 'media.render']
 const mediaKeys = {
   'media.video': ['videoProfiles'],
-  'media.guard': ['skipCodecs', 'hdr', 'dolbyVision', 'unsafeVideo'],
+  'media.guard': ['skipCodecs', 'hdr', 'dolbyVision', 'unsafeVideo', 'protectLossless'],
   'media.size': ['smaller'],
-  'media.quality': ['meanSSIM', 'worstSSIM'],
+  'media.quality': ['meanSSIM', 'worstSSIM', 'p01SSIM', 'sceneSSIM'],
   'media.adaptive': ['adaptive', 'crfStep', 'crfMax', 'crfRetries'],
   'media.fallback': ['fallback'],
   'media.audio': ['audioMode', 'audioLanguages', 'keepNative', 'nativeLanguages', 'keepCommentary', 'keepUnknownAudio'],
@@ -89,6 +89,8 @@ export function moveNode(steps: Node[], from: Position, to: Slot): string {
 }
 
 function defaults(processor: Processor): Step['config'] {
+  if (processor === 'media.guard') return { protectLossless: 'true' }
+  if (processor === 'media.subtitles') return { keepForced: 'true' }
   return processor === 'media.transcode' ? { codec: 'libx264', crf: '23', preset: 'medium', container: 'mp4' } : {}
 }
 
@@ -158,6 +160,7 @@ export class Draft {
           const present = keys.some(k => k in node.config)
           if (!full && !present && !active.has(processor)) continue
           const group = this.create(processor, ids)
+          group.config = {} // Preserve omitted settings in legacy workflows.
           for (const key of keys) {
             if (!(key in node.config)) continue
             group.config[key] = node.config[key]
@@ -201,9 +204,9 @@ export function summary({ processor, config: c, when }: Pick<Step, 'processor' |
       return `${field} ${comparisons[op]} ${op === 'exists' ? '' : value}${when.length > 1 ? ` +${when.length - 1}` : ''}`
     }
     case 'media.video': return videoSummary(readProfiles(c.videoProfiles))
-    case 'media.guard': return `HDR: ${c.hdr ?? 'copy'} · DV: ${c.dolbyVision ?? 'copy'}`
+    case 'media.guard': return `HDR: ${c.hdr ?? 'copy'} · DV: ${c.dolbyVision ?? 'copy'}${c.protectLossless === 'true' ? ' · Protect lossless' : ''}`
     case 'media.size': return c.smaller === 'true' ? 'Require smaller video' : 'Any size'
-    case 'media.quality': return `Mean ${c.meanSSIM ?? 0} · Worst ${c.worstSSIM ?? 0}`
+    case 'media.quality': return `Mean ${c.meanSSIM ?? 0} · Worst ${c.worstSSIM ?? 0} · P01 ${c.p01SSIM ?? 0} · Scene ${c.sceneSSIM ?? 0}`
     case 'media.adaptive': return c.adaptive === 'true' ? `CRF +${c.crfStep ?? 2} · Up to ${c.crfMax ?? 36}` : 'Off'
     case 'media.fallback': return c.fallback === 'fail' ? 'Fail the job' : 'Copy original video'
     case 'media.audio': return audioSummary(c)

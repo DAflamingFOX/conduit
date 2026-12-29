@@ -27,9 +27,14 @@ type File struct {
 
 type Worker struct {
 	protocol.Registration
-	LastSeen int64 `json:"lastSeen"`
-	Online   bool  `json:"online"`
-	Paused   bool  `json:"paused"`
+	Credential string    `json:"credential"`
+	Registered bool      `json:"registered"`
+	LastSeen   int64     `json:"lastSeen"`
+	Online     bool      `json:"online"`
+	Paused     bool      `json:"paused"`
+	Admission  Admission `json:"admission"`
+	Measured   int64     `json:"measured"`
+	Blocked    string    `json:"blocked"`
 }
 
 type Job struct {
@@ -60,12 +65,15 @@ type Attempt struct {
 }
 
 type Artifact struct {
-	ID          int64  `json:"id"`
-	Step        string `json:"step"`
-	Path        string `json:"path"`
-	Size        int64  `json:"size"`
-	Replaceable bool   `json:"replaceable"`
-	Replaced    bool   `json:"replaced"`
+	ID            int64  `json:"id"`
+	Step          string `json:"step"`
+	Path          string `json:"path"`
+	Size          int64  `json:"size"`
+	Replaceable   bool   `json:"replaceable"`
+	Replaced      bool   `json:"replaced"`
+	Retired       bool   `json:"retired"`
+	BackupState   string `json:"backupState"`
+	BackupExpires int64  `json:"backupExpires"`
 }
 
 type Settings struct {
@@ -87,13 +95,19 @@ type Stats struct {
 }
 
 type State struct {
-	Libraries []Library         `json:"libraries"`
-	Workflows []engine.Workflow `json:"workflows"`
-	Workers   []Worker          `json:"workers"`
-	Jobs      []Job             `json:"jobs"`
-	Recent    []Job             `json:"recent"`
-	Settings  Settings          `json:"settings"`
-	Stats     Stats             `json:"stats"`
+	ChangeRevision   int64             `json:"changeRevision"`
+	AttentionCount   int               `json:"attentionCount"`
+	AnalysisRevision int64             `json:"analysisRevision"`
+	SafetyRevision   int64             `json:"safetyRevision"`
+	Safety           SafetySettings    `json:"safety"`
+	Holds            []SafetyEvent     `json:"holds"`
+	Libraries        []Library         `json:"libraries"`
+	Workflows        []engine.Workflow `json:"workflows"`
+	Workers          []Worker          `json:"workers"`
+	Jobs             []Job             `json:"jobs"`
+	Recent           []Job             `json:"recent"`
+	Settings         Settings          `json:"settings"`
+	Stats            Stats             `json:"stats"`
 }
 
 type Page[T any] struct {
@@ -120,7 +134,7 @@ func (s *Store) State() (v State, err error) {
 	if v.Workflows, err = s.Workflows(); err != nil {
 		return
 	}
-	if v.Workers, err = s.workers(); err != nil {
+	if v.Workers, err = s.Workers(); err != nil {
 		return
 	}
 	if v.Jobs, err = s.jobs(`WHERE j.finished=0 ORDER BY j.status='running' DESC,j.priority,j.id`); err != nil {
@@ -130,6 +144,17 @@ func (s *Store) State() (v State, err error) {
 		return
 	}
 	if v.Settings, err = s.Settings(); err != nil {
+		return
+	}
+	if err = s.db.QueryRow(`SELECT revision,(SELECT change_revision FROM settings),
+		(SELECT count(*) FROM pending_changes WHERE phase='attention') FROM safety_settings`).
+		Scan(&v.SafetyRevision, &v.ChangeRevision, &v.AttentionCount); err != nil {
+		return
+	}
+	if v.Safety, err = s.Safety(); err != nil {
+		return
+	}
+	if v.Holds, err = s.Holds(); err != nil {
 		return
 	}
 	for _, w := range v.Workers {
@@ -144,9 +169,9 @@ func (s *Store) State() (v State, err error) {
 			v.Stats.Queued++
 		}
 	}
-	err = s.db.QueryRow(`SELECT count(*),coalesce(sum(size),0),
+	err = s.db.QueryRow(`SELECT (SELECT analysis_revision FROM settings),count(*),coalesce(sum(size),0),
 		(SELECT count(*) FROM jobs WHERE status='succeeded'),(SELECT count(*) FROM jobs WHERE status='failed'),
-		(SELECT count(*) FROM jobs WHERE status='cancelled'),(SELECT coalesce(sum(size),0) FROM artifacts)
-		FROM files WHERE present=1`).Scan(&v.Stats.Files, &v.Stats.Bytes, &v.Stats.Succeeded, &v.Stats.Failed, &v.Stats.Cancelled, &v.Stats.OutputBytes)
+		(SELECT count(*) FROM jobs WHERE status='cancelled'),(SELECT coalesce(sum(size),0) FROM artifacts WHERE NOT retired)
+		FROM files WHERE present=1`).Scan(&v.AnalysisRevision, &v.Stats.Files, &v.Stats.Bytes, &v.Stats.Succeeded, &v.Stats.Failed, &v.Stats.Cancelled, &v.Stats.OutputBytes)
 	return
 }
