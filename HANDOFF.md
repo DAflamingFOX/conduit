@@ -1,8 +1,15 @@
 # Conduit handoff
 
-**Next decision:** authorize packaged/browser/upgrade requalification and publication of the new candidate on `release/production-readiness` (fix commit `c4d07cc8c96de0ceacb1c3deec57b72189b4177a`). No push, tag, image publication, deployment or library write has been performed for this candidate.
+**Next decision:** authorize two-host requalification and §6 restaging on the published candidate revision `00d2e7e8371b2e7f7db25a9ca634702988d75557`, plus native arm64 digest-pair pull/smoke on an authorized arm64 runner/host. §7 writes remain unauthorized.
 
-## Current candidate
+## Current candidate (`00d2e7e8…`, published)
+
+Published digest pair from main-push workflow run `52574190937`:
+- server `docker.io/daflamingfox/conduit-server@sha256:2cb8d155be7cf2e84dade2b2bab7c65c57b70d4171f021c153c51c1b893f589b`
+- worker `docker.io/daflamingfox/conduit-worker@sha256:5019219749224f94fcbf0f41f0efeede6e914ce2e942222174a7388acdbf3c20`
+- revision `00d2e7e8371b2e7f7db25a9ca634702988d75557` (fix commit `c4d07cc8c96de0ceacb1c3deec57b72189b4177a` plus handoff commits)
+
+Verified: workflow checks, native amd64 and arm64 build/smoke, and `Publish verified image pair` all succeeded; raw index manifest SHA-256 equals each digest ref, platforms are exactly `linux/amd64` and `linux/arm64`, and OCI revision labels equal `00d2e7e…` on both roles. Post-publication amd64 digest-pair smoke lanes passed: prebuilt default, interactive, interactive-writable and upgrade/rollback with the schema-6 rehearsal previous pair and Compose file.
 
 Two defects found during authorized five-clip sample staging on the published `ff1d7d24…` pair were fixed:
 
@@ -18,7 +25,7 @@ Verified locally on Linux/amd64 with Go 1.26, FFmpeg and CGO enabled:
 - Local packaged lanes passed on new local images `conduit-server:local` (`fb35ab372548…`) and `conduit-worker:local` (`0703a7537027…`): default smoke build/run, prebuilt `--interactive`, prebuilt `--interactive-writable`, and prebuilt `--upgrade` using the schema-6 rehearsal pair and matching previous Compose file. Each lane passed its server/report/restart/compare assertions and cleaned up its containers, networks and private fixture.
 - Real-browser smoke on the new local candidate passed in managed Chromium via the single-use bootstrap URL: console connected at 1360×920 and 390×844 with no horizontal overflow, Review showed 5 pending with replacement disabled, History showed 5 successes, and post-logout reload returned 401 with private UI removed. Full browser acceptance (client deadline virtual time, playback/seek/download flows, media failure paths and writable install/restore) was not rerun.
 
-Not rerun on this candidate commit: full real-browser acceptance, distributed two-host rehearsal, CI publication and native arm64 digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
+Not rerun on this candidate commit: full real-browser acceptance, distributed two-host rehearsal and native arm64 post-publication digest smoke. Evidence from `ff1d7d24…` cannot be carried to this changed build.
 
 ## Prior verified checkpoint (`ff1d7d24…`)
 
@@ -30,9 +37,9 @@ Not rerun on this candidate commit: full real-browser acceptance, distributed tw
 
 ## Boundaries and next gates
 
-1. Authorize packaged Compose default/prebuilt/interactive/upgrade lanes, browser acceptance and CI/PR/publication for the new candidate. CI PR runs must remain nonpublishing; a main push is a separate publication decision.
-2. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host.
-3. A published new digest pair must repeat the two-host read-only/staging qualification before representative sample playback and review; do not carry `ff1d7d24…` evidence across the changed build.
+1. Authorize two-host requalification on the published `00d2e7e…` digest pair and §6 restaging of the real-library sample while both roles remain read-only and replacement stays disabled; do not carry `ff1d7d24…` evidence across the changed build.
+2. Native arm64 post-publication digest pull/smoke remains required on an authorized arm64 runner/host; CI native arm64 build/smoke passed pre-publication only.
+3. Full browser acceptance on the new build (client deadline virtual time, playback/seek/download paths, media failure paths and writable install/restore) remains to be rerun.
 4. §7 writes remain unauthorized and require explicit per-file authorization, maintenance window, independent backup verification and exclusive-writer arrangement. No automatic scans, automatic workflows or automatic purge are authorized.
 
 ## Regression worth preserving
