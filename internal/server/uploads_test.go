@@ -3,13 +3,64 @@ package server
 import (
 	"bytes"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"conduit/internal/engine"
 	"conduit/internal/protocol"
 	"conduit/internal/store"
+	"golang.org/x/sys/unix"
 )
+
+func TestUploadInventoryAfterWriteLeaseRecall(t *testing.T) {
+	s := newSite(t, false)
+	const dir = "incoming/lease"
+	checked(t, s.app.stage.Mkdir(dir, 0700))
+	name := filepath.Join(s.cfg.StagingDir, dir, "output")
+	writer, err := os.Create(name)
+	checked(t, err)
+	defer writer.Close()
+	recall := make(chan os.Signal, 1)
+	signal.Notify(recall, unix.SIGIO)
+	defer signal.Stop(recall)
+	_, err = unix.FcntlInt(writer.Fd(), unix.F_SETLEASE, unix.F_WRLCK)
+	checked(t, err)
+	names := map[string]uploadIdentity{"output": {}}
+	done := make(chan error, 1)
+	var inventory string
+	var size int64
+	go func() {
+		var err error
+		inventory, size, err = s.app.inventory(dir, names)
+		done <- err
+	}()
+	select {
+	case <-recall:
+		_, err = writer.WriteString("final")
+		checked(t, err)
+		_, err = unix.FcntlInt(writer.Fd(), unix.F_SETLEASE, unix.F_UNLCK)
+		checked(t, err)
+	case err := <-done:
+		t.Fatalf("inventory returned before writer recall: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("writer not recalled")
+	}
+	checked(t, <-done)
+	u := store.UploadIntent{Inventory: inventory, Bytes: size}
+	if size != 5 || !s.app.matchesUpload(dir, u) {
+		t.Fatal("inventory did not capture final bytes")
+	}
+	info, err := writer.Stat()
+	checked(t, err)
+	checked(t, os.Rename(name, name+".old"))
+	checked(t, os.WriteFile(name, []byte("final"), 0600))
+	checked(t, os.Chtimes(name, info.ModTime(), info.ModTime()))
+	if s.app.matchesUpload(dir, u) {
+		t.Fatal("accepted a replacement inode with identical size and mtime")
+	}
+}
 
 func TestValidationReportPublicationRecovery(t *testing.T) {
 	for _, bad := range []bool{false, true} {

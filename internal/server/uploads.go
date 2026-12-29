@@ -11,7 +11,6 @@ import (
 	"path"
 	"syscall"
 
-	"conduit/internal/safefile"
 	"conduit/internal/store"
 	"golang.org/x/sys/unix"
 )
@@ -75,7 +74,15 @@ func (s *Server) inventory(dir string, names map[string]uploadIdentity) (string,
 		if _, ok := names[entry.Name()]; !ok {
 			return "", 0, errors.New("unexpected output name")
 		}
-		st, err := os.Lstat(path.Join(safefile.Path(d), entry.Name()))
+		// A stat before the first read-open may predate NFS write-delegation
+		// recall. Pin a single regular inode first, then snapshot its final
+		// attributes after recall, before budgeting or validating any bytes.
+		f, err := changeOpen(d, entry.Name())
+		if err != nil {
+			return "", 0, err
+		}
+		st, err := f.Stat()
+		f.Close()
 		if err != nil || !singleRegular(st) {
 			return "", 0, errors.New("output must be a regular file without aliases")
 		}
