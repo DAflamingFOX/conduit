@@ -19,6 +19,7 @@ func New() engine.Registry {
 		"file.copy":       fileOp{},
 		"file.gzip":       fileOp{compress: true},
 		"media.transcode": transcode{},
+		"media.render":    render{},
 		"media.thumbnail": thumbnail{},
 	}
 }

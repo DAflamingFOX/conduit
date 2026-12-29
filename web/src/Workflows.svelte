@@ -1,7 +1,8 @@
 <script lang="ts">
   import { Archive, ArrowRight, Pencil, Plus, Workflow as WorkflowIcon } from '@lucide/svelte'
   import { app } from './api.svelte'
-  import { processors } from './format'
+  import { processorName } from './format'
+  import { renderSummary } from './render'
   import type { Snapshot, Workflow } from './types'
   import Header from './Header.svelte'
   import Empty from './Empty.svelte'
@@ -49,7 +50,9 @@
           <div class="row mt-5 flex-wrap gap-2">
             {#each workflow.steps as step, index}
               {#if index}<ArrowRight class="text-slate-400" size={15} />{/if}
-              <span class="tag bg-slate-50 px-3 py-2 text-slate-700" title="{step.id} · Input: {step.input}">{processors[step.processor]}{step.config.codec ? ` · ${step.config.codec}` : ''}</span>
+              <span class="tag min-w-0 bg-slate-50 px-3 py-2 text-slate-700" title="{step.id} · Input: {step.input}">
+                <span>{processorName(step.processor)}{#if step.processor === 'media.render'} · {renderSummary(step.config ?? {})}{:else if step.processor === 'media.transcode' && step.config?.codec} · {step.config.codec}{/if}</span>
+              </span>
             {/each}
           </div>
         </article>

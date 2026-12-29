@@ -2,10 +2,12 @@
   import { untrack } from 'svelte'
   import { ArrowDown, ArrowLeft, ArrowUp, Info, Plus, Save, Trash2 } from '@lucide/svelte'
   import { action, api, app } from './api.svelte'
-  import { processors } from './format'
+  import { isProcessor, processorName, processors } from './format'
+  import { readProfiles } from './render'
   import type { Condition, Processor, Snapshot, Step, Workflow } from './types'
   import Conditions from './Conditions.svelte'
   import Transcode from './Transcode.svelte'
+  import MediaRender from './MediaRender.svelte'
 
   let { data, section }: { data: Snapshot; section: string } = $props()
   // Keep a private versioned draft. Refreshes must never rebase unsaved changes.
@@ -19,25 +21,43 @@
   let nextKey = existing.length + 1
 
   // Dependencies use stable numeric keys while IDs are being edited. Zero is the source.
-  interface DraftStep extends Omit<Step, 'input'> { key: number; input: number }
+  interface DraftStep extends Omit<Step, 'input'> {
+    key: number
+    input: number
+    drafts?: Partial<Record<Processor, Step['config']>>
+  }
   function newStep(): DraftStep {
     const key = nextKey++
     return { key, id: `step${key}`, processor: 'file.copy', input: 0, publish: true, when: [], config: {} }
   }
-  let steps = $state<DraftStep[]>(original ? existing.map((step, index) => ({
-    ...structuredClone(step), key: index + 1, input: existing.findIndex(other => other.id === step.input) + 1,
-  })) : [newStep()])
+  let steps = $state<DraftStep[]>(original ? existing.map((step, index) => {
+    const draft = structuredClone(step)
+    draft.config ??= {}
+    draft.when ??= []
+    const render = step.processor === 'media.render'
+    if (render && draft.config.container === 'mp4' && draft.config.attachments === 'true') draft.config.attachments = 'false'
+    const input = render ? 0 : existing.findIndex(other => other.id === step.input) + 1
+    return { ...draft, key: index + 1, input }
+  }) : [newStep()])
 
   const busy = $derived(app.pending.has('workflow'))
-  const hasVideo = $derived(steps.some(step => step.processor.startsWith('media.')))
+  const unsupported = $derived(steps.some(step => !isProcessor(step.processor)))
+  const hasVideo = $derived(steps.some(step => isProcessor(step.processor) && step.processor.startsWith('media.')))
   const videoRule = $derived(rules.some(rule => rule.field === 'media.videoCodec'))
   const published = $derived(steps.filter(step => step.publish).length)
   const current = $derived(data.workflows.find(w => w.id === original?.id))
   const stale = $derived(original && original.version !== current?.version)
 
-  function selectProcessor(step: DraftStep, processor: Processor) {
+  function selectProcessor(step: DraftStep, processor: string) {
+    if (!isProcessor(processor)) return
+    if (isProcessor(step.processor)) {
+      step.drafts ??= {}
+      step.drafts[step.processor] = step.config
+    }
     step.processor = processor
-    step.config = processor === 'media.transcode' ? { codec: 'libx264', crf: '23', preset: 'medium', container: 'mp4' } : {}
+    if (processor === 'media.render') step.input = 0
+    step.config = step.drafts?.[processor] ?? (processor === 'media.transcode'
+      ? { codec: 'libx264', crf: '23', preset: 'medium', container: 'mp4' } : {})
     if (processor.startsWith('media.') && !videoRule && !original && steps.length === 1) addVideoRule()
   }
 
@@ -56,8 +76,14 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
-    if (!published || stale || busy) return
+    if (!published || unsupported || stale || busy) return
     error = ''
+    for (const step of steps) {
+      if (step.processor === 'media.render' && !readProfiles(step.config.videoProfiles)) {
+        error = `Reset the unreadable video profiles in ${step.id} before saving.`
+        return
+      }
+    }
     const ids = new Map(steps.map(step => [step.key, step.id]))
     const workflow = {
       ...(original && { id: original.id, version: original.version }),
@@ -119,7 +145,7 @@
         {const invalidId = $derived(step.id === 'source' || steps.some(other => other.key !== step.key && other.id === step.id))}
         <section class="panel">
           <div class="panel-head py-3">
-            <h3 class="row"><span class="tile size-7 rounded-lg text-[13px]">{i + 1}</span>{processors[step.processor]}</h3>
+            <h3 class="row"><span class="tile size-7 rounded-lg text-[13px]">{i + 1}</span>{processorName(step.processor)}</h3>
             <div class="flex gap-1">
               <button type="button" class="icon-btn" aria-label="Move step {i + 1} up" title="Move up" disabled={i === 0 || step.input === steps[i - 1]?.key} onclick={() => move(i, -1)}><ArrowUp /></button>
               <button type="button" class="icon-btn" aria-label="Move step {i + 1} down" title="Move down" disabled={i === steps.length - 1 || steps[i + 1]?.input === step.key} onclick={() => move(i, 1)}><ArrowDown /></button>
@@ -132,20 +158,27 @@
                 <input required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\-]*" title="Start with a letter, followed by letters, numbers, hyphens or underscores" bind:value={step.id} spellcheck="false" />
               </label>
               <label>Processor
-                <select value={step.processor} onchange={event => selectProcessor(step, event.currentTarget.value as Processor)}>
+                <select value={step.processor} onchange={event => selectProcessor(step, event.currentTarget.value)}>
+                  {#if !isProcessor(step.processor)}<option value={step.processor} disabled>Unknown processor</option>{/if}
                   {#each Object.entries(processors) as [value, title]}<option {value}>{title}</option>{/each}
                 </select>
               </label>
               <label>Input
-                <select bind:value={step.input}>
+                <select bind:value={step.input} disabled={step.processor === 'media.render'}>
                   <option value={0}>Source file</option>
-                  {#each steps.slice(0, i) as earlier}<option value={earlier.key}>{earlier.id} · {processors[earlier.processor]}</option>{/each}
+                  {#each steps.slice(0, i) as earlier}<option value={earlier.key}>{earlier.id} · {processorName(earlier.processor)}</option>{/each}
                 </select>
               </label>
             </div>
             {#if invalidId}<p class="error">Each step needs a unique ID. “source” is reserved.</p>{/if}
             {#if inUse}<p class="hint">Another step uses this output. Change its input before removing or moving this step past it.</p>{/if}
-            {#if step.processor === 'media.transcode'}<Transcode bind:config={step.config} />{/if}
+            {#if !isProcessor(step.processor)}
+              <p class="error">This processor is no longer available. Choose another processor to replace its settings or remove this step before saving.</p>
+            {:else if step.processor === 'media.transcode'}
+              <Transcode bind:config={step.config} />
+            {:else if step.processor === 'media.render'}
+              <MediaRender bind:config={step.config} />
+            {/if}
             <div>
               <label class="check"><input type="checkbox" bind:checked={step.publish} />Publish output</label>
               <p class="hint mt-1 ml-6">{step.publish ? 'Keep this result in /staging as an artifact.' : 'Use as an intermediate result only.'}</p>
@@ -165,7 +198,7 @@
         <span class="hint">{steps.length} of 32 steps · {published} published</span>
         <div class="actions">
           <a href="#workflows" class="btn">Cancel</a>
-          <button class="btn primary" disabled={!published || stale || !name.trim() || steps.some(step => step.id === 'source') || new Set(steps.map(step => step.id)).size !== steps.length}>
+          <button class="btn primary" disabled={!published || unsupported || stale || !name.trim() || steps.some(step => step.id === 'source') || new Set(steps.map(step => step.id)).size !== steps.length}>
             <Save />{busy ? 'Saving…' : original ? 'Save new version' : 'Create workflow'}
           </button>
         </div>

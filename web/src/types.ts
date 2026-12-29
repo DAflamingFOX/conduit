@@ -23,11 +23,11 @@ export interface Condition {
   value: string
 }
 
-export type Processor = 'file.copy' | 'file.gzip' | 'media.transcode' | 'media.thumbnail'
+export type Processor = 'file.copy' | 'file.gzip' | 'media.transcode' | 'media.thumbnail' | 'media.render'
 
 export interface Step {
   id: string
-  processor: Processor
+  processor: string // A saved version may reference a processor no longer available.
   input: string
   config: Record<string, string>
   when: Condition[]

@@ -22,6 +22,18 @@ Types below use `string` unless stated. JSON arrays are not null. Metadata and c
 - `Settings`: `scanInterval:number` (minutes 0–10080, 0 disables periodic scans), `maxAttempts:number` (1–10, cap on automatic lease recovery), `replacementEnabled:boolean` (read-only deployment flag).
 - `Stats`: `files:number,bytes:number,queued:number,running:number,succeeded:number,failed:number,cancelled:number,online:number,outputBytes:number`.
 
+### `media.render`
+
+Use `input:"source"`. Config is a string map, including `"true"` / `"false"` flags and stringified numbers. `{}` remuxes into MKV without filtering, stereo additions or video encoding. FFprobe reports `media.audioTracks` and `media.subtitleTracks` summaries where available. Settings:
+
+- `container`: `mkv` or `mp4`. `chapters` and `extraVideo` default true. `attachments` defaults true for MKV, must be false for MP4.
+- `videoProfiles`: JSON **string** containing up to 24 ordered objects. Empty array copies. Otherwise end with exactly one `{"field":"always",...}`. Earlier rows use `field` (`width` or `height`), `op` (`eq`, `gte`, `lte`) and integer `value`. Every row has `codec` (`copy`, `libsvtav1`, `libx264`, `libx265`). For encoders include string `preset`, integer `crf`, `gop` (0 automatic) and `depth` (8 or 10). SVT also requires integer `tune`, `grain`, `lookahead` (-1 automatic) and `parallelism` (0 automatic). No free-form FFmpeg arguments.
+- `skipCodecs`: comma-separated FFprobe video codec names. `hdr` and `unsafeVideo`: `copy` (default) or `reject` for encoding profiles. `smaller`: require fewer video packet bytes. `meanSSIM` and `worstSSIM`: 0 (off) to 1. `fallback`: `copy` (default) or `fail` on rejected video trials.
+- `audioMode`: `all` or `languages` with `audioLanguages`. `keepNative`, `keepUnknownAudio`, `keepCommentary` default true. Optional `nativeLanguages` overrides original language detection. `stereoMix` enables extra two-channel tracks; `mixCodec` is `aac` or `libopus`, `mixBitrate` 64–512 kb/s (default 160).
+- `subtitleMode`: `all`, `none` or `languages` with `subtitleLanguages`. `keepUnknownSubtitles` defaults true, `keepForced` false. Language lists are comma-separated ISO codes.
+
+For example, a video-only policy change with all tracks retained: `{"videoProfiles":"[{\"field\":\"width\",\"op\":\"lte\",\"value\":640,\"codec\":\"copy\"},{\"field\":\"always\",\"codec\":\"libx264\",\"preset\":\"medium\",\"crf\":22,\"gop\":0,\"depth\":8}]"}`.
+
 ## Writes
 
 - `POST /api/libraries` `{name,path}` → Library. `POST /api/libraries/{id}/scan` `{}` starts a background scan. `DELETE /api/libraries/{id}` removes the index only, not media or history; reject while active jobs exist.

@@ -66,6 +66,7 @@ type Spec struct {
 	Requires    []string
 	Passthrough bool // byte-for-byte copy: preserve the input's validation requirements
 	Replaceable bool
+	SourceOnly  bool // requires a verifiable original input
 }
 
 type Task struct {
@@ -192,6 +193,9 @@ func (r Registry) ValidateWorkflow(w Workflow) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", s.ID, err)
 		}
+		if spec.SourceOnly && s.Input != "source" {
+			return fmt.Errorf("%s must use the source file", s.ID)
+		}
 		extensions[s.ID] = spec.Extension
 		published = published || s.Publish
 	}
@@ -221,6 +225,9 @@ func (r Registry) Plan(w Workflow, libraryID int64, meta Metadata) (Plan, error)
 		spec, err := processor.Describe(s.Config, ext)
 		if err != nil {
 			return nil, err
+		}
+		if spec.SourceOnly && s.Input != "source" {
+			return nil, fmt.Errorf("%s must use the source file", s.ID)
 		}
 		op := Operation{Step: s, Spec: spec}
 		if filepath.Base(op.Filename()) != op.Filename() {

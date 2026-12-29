@@ -24,4 +24,13 @@ export const processors: Record<Processor, string> = {
   'file.gzip': 'Compress with Gzip',
   'media.transcode': 'Transcode video',
   'media.thumbnail': 'Create thumbnail',
+  'media.render': 'Media render',
+}
+
+export function isProcessor(name: string): name is Processor {
+  return Object.hasOwn(processors, name)
+}
+
+export function processorName(name: string) {
+  return isProcessor(name) ? processors[name] : 'Unknown processor'
 }

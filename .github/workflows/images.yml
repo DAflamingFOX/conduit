@@ -97,12 +97,12 @@ jobs:
           curl -fsS http://127.0.0.1:8080/healthz
           for attempt in {1..30}; do
             if curl -fsS http://127.0.0.1:8080/api/state | jq -e \
-              'any(.workers[]; .online and (.capabilities | index("encoder:libx264") != null))'; then
+              'any(.workers[]; .online and ((["media.transcode","media.render","encoder:libx264","encoder:libx265","encoder:libsvtav1","encoder:aac","encoder:ass","encoder:mov_text","encoder:libopus","filter:ssim"] - .capabilities) | length == 0))'; then
               exit 0
             fi
             sleep 1
           done
-          echo '::error::No online H.264 worker registered'
+          echo '::error::No online worker registered with the packaged media capabilities'
           exit 1
       - name: Show container logs on failure
         if: failure()

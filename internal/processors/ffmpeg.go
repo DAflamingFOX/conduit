@@ -19,6 +19,7 @@ type encode struct {
 	output     *os.File
 	options    []string
 	autorotate bool
+	sparse     bool // subtitle tracks and font attachments may have no packets
 	duration   float64
 	progress   func(float64)
 }
@@ -28,8 +29,12 @@ type encode struct {
 // as an option, a URL, or a sequence pattern by either FFmpeg tool.
 func ffmpeg(ctx context.Context, in *os.File, enc *encode) (stats, error) {
 	var result stats
+	abortOn := "empty_output+empty_output_stream"
+	if enc != nil && enc.sparse {
+		abortOn = "empty_output"
+	}
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-nostats", "-stats_period", "0.25",
-		"-abort_on", "empty_output+empty_output_stream", "-progress", "pipe:1", "-filter_threads", "1"}
+		"-abort_on", abortOn, "-progress", "pipe:1", "-filter_threads", "1"}
 	if enc == nil {
 		args = append(args, "-err_detect", "explode")
 	}
@@ -45,7 +50,8 @@ func ffmpeg(ctx context.Context, in *os.File, enc *encode) (stats, error) {
 		files = append(files, enc.output)
 		args = append(args, "-y", outputFD)
 	} else {
-		args = append(args, "-map", "0:a?", "-fps_mode", "passthrough", "-f", "null", "-")
+		// Don't round variable-rate video to a guessed constant frame rate.
+		args = append(args, "-map", "0:a?", "-enc_time_base:v", "1:1000", "-fps_mode", "passthrough", "-f", "null", "-")
 	}
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	stderr := boundedLog{limit: 4096}
