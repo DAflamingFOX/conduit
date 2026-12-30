@@ -1,19 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    AlertCircle, CircleCheck, FolderClosed, History as HistoryIcon, LayoutDashboard, ListOrdered,
-    LoaderCircle, Menu, Network, ScanSearch, Server, Settings2, SplitSquareHorizontal, Workflow as WorkflowIcon, X,
+    AlertCircle, CircleCheck, FolderClosed, LayoutDashboard, LoaderCircle, Menu, Network,
+    Server, Settings2, SplitSquareHorizontal, Workflow as WorkflowIcon, X,
   } from '@lucide/svelte'
   import { action, api, app, connect, refresh } from './api.svelte'
   import mark from './conduit.svg'
   import Dialog from './Dialog.svelte'
   import Overview from './Overview.svelte'
   import Libraries from './Libraries.svelte'
-  import Analysis from './Analysis.svelte'
-  import Queue from './Queue.svelte'
   import Workers from './Workers.svelte'
   import Workflows from './Workflows.svelte'
-  import History from './History.svelte'
+  import ChangesPage from './ChangesPage.svelte'
   import Replacements from './Replacements.svelte'
   import Settings from './Settings.svelte'
   import Safety from './Safety.svelte'
@@ -21,17 +19,15 @@
   const pages = [
     { path: 'overview', name: 'Overview', icon: LayoutDashboard },
     { path: 'libraries', name: 'Libraries', icon: FolderClosed },
-    { path: 'analysis', name: 'Analysis', icon: ScanSearch },
-    { path: 'queue', name: 'Queue', icon: ListOrdered },
     { path: 'workers', name: 'Workers', icon: Server },
     { path: 'workflows', name: 'Workflows', icon: WorkflowIcon },
     { path: 'review', name: 'Review', icon: SplitSquareHorizontal },
-    { path: 'history', name: 'History', icon: HistoryIcon },
     { path: 'settings', name: 'Settings', icon: Settings2 },
   ]
   let hash = $state(location.hash)
   let [path, section] = $derived(hash.replace(/^#\/?/, '').split('/'))
-  let page = $derived(pages.find(item => item.path === path) ?? pages[0])
+  let page = $derived(pages.find(item => item.path === path) ?? (path === 'changes' ? { path: 'changes', name: 'Changes & backups' } : pages[0]))
+  let title = $derived(page.name)
   let menu: HTMLDialogElement
   let main: HTMLElement
   let confirmError = $state('')
@@ -61,7 +57,7 @@
   onMount(connect)
 </script>
 
-<svelte:head><title>{page.name} · Conduit</title></svelte:head>
+<svelte:head><title>{title} · Conduit</title></svelte:head>
 <svelte:window onhashchange={navigate} onresize={() => { if (innerWidth >= 1024) menu.close() }} />
 
 {#snippet brand()}
@@ -77,16 +73,11 @@
       {#if mobile}<button class="icon-btn text-white hover:!bg-white/10 hover:!text-white" aria-label="Close navigation" onclick={() => menu.close()}><X /></button>{/if}
     </div>
     <nav class="relative z-10 flex flex-col gap-1.5" aria-label="Main">
-      {#each pages as item, index}
-        {#if index === 0 || item.path === 'settings'}
-          <p class={['mb-1.5 px-3 text-[10.5px] font-semibold tracking-[.14em] text-slate-400 uppercase', index !== 0 && 'mt-6']}>{index === 0 ? 'Workspace' : 'System'}</p>
-        {/if}
+      {#each pages as item}
         <a href="#{item.path}" aria-current={page === item ? 'page' : undefined} onclick={() => menu.close()}
           class="row gap-3.5 rounded-lg px-3 py-3 font-medium hover:bg-white/5 hover:text-white aria-[current=page]:bg-[#1b3d45] aria-[current=page]:font-semibold aria-[current=page]:text-mint">
           <item.icon size={19} strokeWidth={1.8} />{item.name}
-          {#if item.path === 'queue' && app.data?.jobs.length}
-            <span class="ml-auto rounded-md bg-white/10 px-2 py-0.5 text-xs">{app.data.jobs.length}</span>
-          {:else if item.path === 'review' && app.data}
+          {#if item.path === 'review' && app.data}
             <span class="ml-auto rounded-md bg-white/10 px-2 py-0.5 text-xs">{app.data.pendingReplacements}</span>
           {/if}
         </a>
@@ -137,24 +128,21 @@
     {/if}
     {#if app.data}
       {const data = $derived(app.data)}
-      <Safety {data} page={page.path} history={page.path === 'settings' && section === 'safety'} />
+      <Safety {data} history={page.path === 'settings' && section === 'safety'} />
       {#if data.attentionCount}
         <p class="error mb-5 flex-wrap">{data.attentionCount} file changes need attention.
-          <a href="#history/attention" class="link">Inspect changes</a>
+          <a href="#changes/attention" class="link">Inspect changes</a>
         </p>
       {/if}
-      {#if page.path === 'libraries'}<Libraries {data} adding={section === 'new'} />
-      {:else if page.path === 'analysis'}
-        {#key section}<Analysis {data} {section} />{/key}
-      {:else if page.path === 'queue'}<Queue {data} />
+      {#if path === 'changes'}
+        {#key section}<ChangesPage {data} {section} />{/key}
+      {:else if page.path === 'libraries'}<Libraries {data} adding={section === 'new'} />
       {:else if page.path === 'workers'}<Workers {data} />
       {:else if page.path === 'workflows'}<Workflows {data} {section} />
       {:else if page.path === 'review'}<Replacements {data} {section} />
-      {:else if page.path === 'history'}
-        {#key section}<History {data} {section} />{/key}
       {:else if page.path === 'settings'}
         {#if section !== 'safety'}<Settings settings={data.settings} safety={data.safety} />{/if}
-      {:else}<Overview {data} />{/if}
+      {:else}<Overview {data} {section} />{/if}
     {:else if !app.error && !app.denied}
       <div role="status" class="row mt-32 justify-center text-muted"><LoaderCircle class="animate-spin" size={22} />Connecting to Conduit…</div>
     {/if}

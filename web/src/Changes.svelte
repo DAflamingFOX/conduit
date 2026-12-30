@@ -55,9 +55,9 @@
           <strong>{item.action} · {item.path}</strong><Badge status={item.phase} />
         </div>
         <p class="hint mt-1">
-          {#if !batchId}<a class="link" href="#history/{item.batchId}">Batch #{item.batchId}</a> · {/if}
+          {#if !batchId}<a class="link" href="#changes/{item.batchId}">Batch #{item.batchId}</a> · {/if}
           Artifact #{item.artifactId} · Workflow #{item.workflowId} v{item.version}
-          {#if item.analysisId} · <a class="link" href="#analysis/{item.analysisId}">Analysis #{item.analysisId}</a>{/if}
+          {#if item.analysisId} · Analysis #{item.analysisId}{/if}
           · {date(item.created)}{item.finished ? ` – ${date(item.finished)}` : ''}
         </p>
         {#if item.backupState}<p class="hint">Backup status: {item.backupState}{item.backupState === 'installed' && item.backupExpires ? ` · Retain at least until ${date(item.backupExpires)}` : ''}</p>{/if}

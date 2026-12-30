@@ -86,8 +86,10 @@ func (a *attempt) renew(ctx context.Context) error {
 			return errors.New("worker lease expired without renewal")
 		}
 		a.sampleMemory()
+		report := a.snapshot()
+		report.Usage = a.usage.sample(time.Now())
 		heartbeat, cancel := context.WithDeadline(ctx, expires)
-		err := a.post(heartbeat, "heartbeat", a.snapshot(), nil)
+		err := a.post(heartbeat, "heartbeat", report, nil)
 		cancel()
 		if err != nil {
 			if !transient(err) {

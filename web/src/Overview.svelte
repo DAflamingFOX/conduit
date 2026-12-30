@@ -1,42 +1,79 @@
 <script lang="ts">
   import {
-    ArrowRight, Check, ChevronRight, CircleCheck, Clock3, File, Files, FolderPlus,
-    ListVideo, Plus, Server, Workflow as WorkflowIcon,
+    ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, CircleAlert, CircleCheck, CircleStop,
+    Files, ListVideo, Server,
   } from '@lucide/svelte'
-  import type { Snapshot } from './types'
-  import { basename, bytes, count, date } from './format'
+  import type { Job, Snapshot } from './types'
+  import { action, api, app, cancelJob } from './api.svelte'
+  import { bytes, count, date, workerName } from './format'
   import Header from './Header.svelte'
   import Progress from './Progress.svelte'
-  import Badge from './Badge.svelte'
-  import stack from './stack.svg'
+  import Empty from './Empty.svelte'
+  import Pager from './Pager.svelte'
+  import JobHistory from './JobHistory.svelte'
+  import WorkerUsagePanel from './WorkerUsagePanel.svelte'
+  import { pageSize } from './page.svelte'
 
-  let { data }: { data: Snapshot } = $props()
-  let stats = $derived(data.stats)
+  let { data, section }: { data: Snapshot; section?: string } = $props()
+  const tabs = ['current', 'upcoming', 'finished', 'failed', 'cancelled'] as const
+  type Tab = (typeof tabs)[number]
+  const tab = $derived<Tab>(tabs.includes(section as Tab) ? section as Tab : 'current')
+  const stats = $derived(data.stats)
+  const running = $derived(data.jobs.filter(job => job.status === 'running'))
+  const queued = $derived(data.jobs.filter(job => job.status === 'queued'))
   const registered = $derived(data.workers.filter(worker => worker.registered))
-  let metrics = $derived([
-    { title: 'Indexed files', value: stats.files, detail: `${bytes(stats.bytes)} in ${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}`, icon: Files, colors: 'bg-teal-50 text-teal-700', path: 'libraries' },
-    { title: 'Active jobs', value: stats.running + stats.queued, detail: `${count(stats.running)} running · ${count(stats.queued)} queued`, icon: ListVideo, colors: 'bg-blue-50 text-blue-600', path: 'queue' },
-    { title: 'Workers online', value: stats.online, detail: `${registered.length} registered`, icon: Server, colors: 'bg-violet-50 text-violet-600', path: 'workers' },
-    { title: 'Successful jobs', value: stats.succeeded, detail: `${count(stats.failed)} failed · ${count(stats.cancelled)} cancelled`, icon: CircleCheck, colors: 'bg-emerald-50 text-emerald-700', path: 'history' },
-  ])
-  let setup = $derived([
-    { title: 'Add a library', detail: 'Index a folder under /media', icon: FolderPlus, done: !!data.libraries.length, path: data.libraries.length ? 'libraries' : 'libraries/new' },
-    { title: 'Create a workflow', detail: 'Define how files are processed', icon: WorkflowIcon, done: !!data.workflows.length, path: data.workflows.length ? 'workflows' : 'workflows/new' },
-    { title: 'Connect a worker', detail: 'Register a processing node', icon: Server, done: !!registered.length, path: 'workers' },
-  ])
-  const complete = $derived(setup.filter(task => task.done).length)
   const today = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date())
+  const metrics = $derived([
+    { title: 'Indexed files', value: stats.files, detail: `${bytes(stats.bytes)} in ${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}`, icon: Files, colors: 'bg-teal-50 text-teal-700', path: 'libraries' },
+    { title: 'Active jobs', value: stats.running + stats.queued, detail: `${count(stats.running)} running · ${count(stats.queued)} queued`, icon: ListVideo, colors: 'bg-blue-50 text-blue-600', path: 'overview/current' },
+    { title: 'Workers online', value: stats.online, detail: `${registered.length} registered`, icon: Server, colors: 'bg-violet-50 text-violet-600', path: 'workers' },
+    { title: 'Successful jobs', value: stats.succeeded, detail: `${count(stats.failed)} failed · ${count(stats.cancelled)} cancelled`, icon: CircleCheck, colors: 'bg-emerald-50 text-emerald-700', path: 'overview/finished' },
+  ])
+  const tabItems = $derived([
+    { key: 'current', label: 'Current', count: running.length },
+    { key: 'upcoming', label: 'Upcoming', count: queued.length },
+    { key: 'finished', label: 'Finished', count: stats.succeeded },
+    { key: 'failed', label: 'Failed', count: stats.failed },
+    { key: 'cancelled', label: 'Cancelled', count: stats.cancelled },
+  ] as const)
+  const moves = [
+    { direction: 'top', icon: ArrowUpToLine, up: true },
+    { direction: 'up', icon: ArrowUp, up: true },
+    { direction: 'down', icon: ArrowDown, up: false },
+    { direction: 'bottom', icon: ArrowDownToLine, up: false },
+  ]
+
+  let currentPage = $state(1)
+  let upcomingPage = $state(1)
+  const currentLast = $derived(Math.max(1, Math.ceil(running.length / pageSize)))
+  const upcomingLast = $derived(Math.max(1, Math.ceil(queued.length / pageSize)))
+  $effect(() => { if (currentPage > currentLast) currentPage = currentLast })
+  $effect(() => { if (upcomingPage > upcomingLast) upcomingPage = upcomingLast })
+  const currentItems = $derived(running.slice((currentPage - 1) * pageSize, currentPage * pageSize))
+  const upcomingItems = $derived(queued.slice((upcomingPage - 1) * pageSize, upcomingPage * pageSize))
+
+  function move(job: Job, direction: string) {
+    return action('move', () => api(`/jobs/${job.id}/move`, { direction }), 'Queue order updated.')
+  }
 </script>
 
-<Header title="Overview" subtitle={today}>
-  {#if !data.libraries.length}<a class="btn primary" href="#libraries/new"><Plus />Add library</a>
-  {:else if !data.workflows.length}<a class="btn primary" href="#workflows/new"><Plus />New workflow</a>
-  {:else}<a class="btn primary" href="#libraries"><Plus />Queue files</a>{/if}
-</Header>
+{#snippet details(job: Job)}
+  <div class="min-w-0 flex-[1_1_220px]">
+    <h3 class="break-path">{job.path}</h3>
+    <p class="hint mt-1 break-path">#{job.id} · {job.workflowName} v{job.version} · {date(job.created)}</p>
+    {#if job.error}<p class="mt-1 text-xs break-path text-rose-700">{job.error}</p>{/if}
+  </div>
+{/snippet}
+
+{#snippet cancel(job: Job)}
+  <button class="btn small danger" aria-label="Cancel job {job.id}" onclick={() => cancelJob(job.id, job.path)}><CircleStop />Cancel</button>
+{/snippet}
+
+<Header title="Overview" subtitle={today} />
 
 <div class="stack gap-5 xl:gap-6">
   <section aria-label="System totals" class="panel grid grid-cols-2 overflow-hidden md:grid-cols-4">
-    {#each metrics as metric, i}
+    {#each metrics as metric}
       <a class="metric min-w-0 p-4 hover:bg-slate-50 sm:p-5 xl:px-6" href="#{metric.path}">
         <div class="row gap-2.5 text-[13px] font-medium text-slate-600">
           <span class="tile size-8 rounded-lg {metric.colors}"><metric.icon size={18} /></span>
@@ -48,92 +85,77 @@
     {/each}
   </section>
 
-  <div class="grid min-w-0 gap-5 md:grid-cols-[minmax(0,1.65fr)_minmax(300px,1fr)] xl:gap-6">
-    <section class="panel flex flex-col">
-      <div class="panel-head">
-        <h2>Processing queue</h2>
-        <a class="link" href="#queue">View queue <ArrowRight size={15} /></a>
-      </div>
-      {#if !data.jobs.length}
-        <div class="flex grow flex-col items-center justify-center px-6 py-8 text-center">
-          <img src={stack} alt="" class="mb-3 w-48" />
-          <h3 class="text-[15px]">Your queue is empty</h3>
-          <p class="hint mt-1.5 max-w-76">Select files in a library and choose a workflow to start processing.</p>
-        </div>
+  <div class="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,1fr)]">
+    <section class="panel min-w-0">
+      <div class="panel-head"><h2>Processing queue</h2></div>
+      <nav class="row flex-wrap gap-1 border-b border-line px-3 py-2" aria-label="Queue views">
+        {#each tabItems as item}
+          <a href="#overview/{item.key}" aria-current={tab === item.key ? 'page' : undefined}
+            class="row gap-2 rounded-lg px-3 py-2 text-[13px] font-semibold text-slate-600 hover:bg-slate-50 aria-[current=page]:bg-teal-50 aria-[current=page]:text-accent">
+            {item.label}<span class="tag">{count(item.count)}</span>
+          </a>
+        {/each}
+      </nav>
+
+      {#if tab === 'current'}
+        {#if currentItems.length}
+          <div class="divide-y divide-line">
+            {#each currentItems as job (job.id)}
+              <article class="row pad flex-wrap gap-4">
+                {@render details(job)}
+                <div class="min-w-0 flex-[1_1_150px] sm:max-w-64">
+                  <Progress {job} />
+                  <p class="hint mt-1.5 break-path">{workerName(data.workers, job.workerId)}</p>
+                </div>
+                {@render cancel(job)}
+              </article>
+            {/each}
+          </div>
+        {:else}
+          <Empty icon={ListVideo} title="Nothing running" text="Running jobs appear here with their worker and progress." />
+        {/if}
+        <Pager number={currentPage} total={running.length} onPage={page => currentPage = page} />
+      {:else if tab === 'upcoming'}
+        {#if !data.workers.some(w => w.online && !w.paused)}
+          <p class="notice mx-4 mt-4 flex-wrap"><CircleAlert size={18} />No unpaused workers online. <a class="link" href="#workers">View workers</a></p>
+        {/if}
+        {#if upcomingItems.length}
+          <ol class="divide-y divide-line">
+            {#each upcomingItems as job, i (job.id)}
+              {const index = $derived((upcomingPage - 1) * pageSize + i)}
+              <li class="pad row flex-wrap gap-3">
+                <span class="grid size-8 place-items-center rounded-lg bg-slate-100 text-xs font-semibold text-slate-600">{index + 1}</span>
+                {@render details(job)}
+                <div class="actions gap-3">
+                  <div class="flex rounded-lg border border-line">
+                    {#each moves as item}
+                      {const label = $derived(`Move job ${job.id} ${item.direction === 'top' || item.direction === 'bottom' ? 'to ' : ''}${item.direction}`)}
+                      <button class="icon-btn" aria-label={label} title={label} onclick={() => move(job, item.direction)}
+                        disabled={app.pending.has('move') || (item.up ? index === 0 : index === queued.length - 1)}>
+                        <item.icon />
+                      </button>
+                    {/each}
+                  </div>
+                  {@render cancel(job)}
+                </div>
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <Empty icon={ListVideo} title="Nothing queued" text="Queued jobs appear here in processing order." />
+        {/if}
+        <Pager number={upcomingPage} total={queued.length} onPage={page => upcomingPage = page} />
+      {:else if tab === 'finished'}
+        {#key tab}<JobHistory {data} statuses={['succeeded']} />{/key}
+      {:else if tab === 'failed'}
+        {#key tab}<JobHistory {data} statuses={['failed']} />{/key}
       {:else}
-        <div class="divide-y divide-line">
-          {#each data.jobs.slice(0, 4) as job (job.id)}
-            <a href="#queue" class="row justify-between gap-4 px-5 py-4 hover:bg-slate-50">
-              <div class="min-w-0"><p class="truncate font-medium" title={job.path}>{basename(job.path)}</p>
-                <p class="hint truncate">{job.workflowName} · v{job.version}</p>
-              </div>
-              <div class="w-1/3 shrink-0 text-right"><Progress {job} /></div>
-            </a>
-          {/each}
-        </div>
+        {#key tab}<JobHistory {data} statuses={['cancelled']} />{/key}
       {/if}
     </section>
 
-    {#if complete < setup.length}
-      <section class="panel">
-        <div class="panel-head"><h2>Getting started</h2><span class="tag rounded-full bg-teal-50 text-accent">{complete} of {setup.length}</span></div>
-        <div class="divide-y divide-line px-4 sm:px-5">
-          {#each setup as task}
-            <a href="#{task.path}" class="row group gap-3 py-5">
-              <span class="tile size-9 rounded-[10px] {task.done ? 'bg-teal-50' : 'bg-slate-100 text-slate-600 group-hover:bg-teal-50 group-hover:text-accent'}">
-                {#if task.done}<Check size={19} aria-label="Completed" />{:else}<task.icon size={18} />{/if}
-              </span>
-              <div class="grow">
-                <p class={['text-[13.5px] font-semibold group-hover:text-accent', task.done && 'line-through']}>{task.title}</p>
-                <p class="hint mt-0.5 text-xs">{task.detail}</p>
-              </div>
-              <ChevronRight size={16} class="text-slate-400 group-hover:text-accent" />
-            </a>
-          {/each}
-        </div>
-      </section>
-    {:else}
-      <section class="panel">
-        <div class="panel-head"><h2>Workers</h2><a class="link" href="#workers">View workers <ArrowRight size={15} /></a></div>
-        <div class="divide-y divide-line px-5">
-          {#each registered.slice(0, 4) as worker (worker.id)}
-            <div class="row py-4">
-              <Server size={18} class="text-muted" />
-              <div class="min-w-0 grow"><p class="truncate font-semibold">{worker.name}</p>
-                <p class="hint truncate">{worker.hardware || worker.id}</p>
-              </div>
-              <Badge status={!worker.online ? 'offline' : worker.paused ? 'paused' : 'online'} />
-            </div>
-          {/each}
-        </div>
-      </section>
-    {/if}
+    <WorkerUsagePanel {data} />
   </div>
-
-  <section class="panel overflow-hidden">
-    <div class="panel-head"><h2>Recent activity</h2><a class="link" href="#history">View history <ArrowRight size={15} /></a></div>
-    {#if data.recent.length}
-      <table class="table-fixed">
-        <thead><tr><th>File</th><th class="hidden w-1/4 sm:table-cell">Workflow</th><th class="w-32">Status</th><th class="hidden w-56 text-right md:table-cell">Finished</th></tr></thead>
-        <tbody>
-          {#each data.recent as job (job.id)}
-            <tr>
-              <td title={job.path}><div class="row"><File size={16} class="text-muted" /><span class="truncate font-medium">{basename(job.path)}</span></div>
-                <p class="hint truncate sm:hidden">{job.workflowName}</p></td>
-              <td class="hidden truncate sm:table-cell">{job.workflowName} <span class="hint">v{job.version}</span></td>
-              <td><Badge status={job.status} /></td>
-              <td class="hidden text-right text-muted md:table-cell">{date(job.finished)}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    {:else}
-      <div class="row gap-4 px-5 py-7 sm:px-6">
-        <span class="tile rounded-full bg-slate-100 text-muted"><Clock3 size={19} /></span>
-        <div><h3>No activity yet</h3><p class="hint mt-1">Completed, failed and cancelled jobs will appear here.</p></div>
-      </div>
-    {/if}
-  </section>
 </div>
 
 <style>

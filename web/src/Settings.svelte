@@ -83,7 +83,12 @@
     </div>
   </form>
   <form class="panel" onsubmit={saveSafety}>
-    <div class="panel-head"><h2>Safety limits</h2><a class="link" href="#settings/safety">Server drain &amp; safety events</a></div>
+    <div class="panel-head"><h2>Safety limits</h2>
+      <div class="row flex-wrap gap-4">
+        <a class="link" href="#settings/safety">Server drain &amp; safety events</a>
+        <a class="link" href="#changes">Changes &amp; backups</a>
+      </div>
+    </div>
     <fieldset class="grid min-w-0 gap-5 p-5 sm:grid-cols-2" disabled={saving}>
       {#each fields as [key, label, min, max, help]}
         <div>

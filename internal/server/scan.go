@@ -50,7 +50,7 @@ func (s *Server) private(info os.FileInfo) bool {
 	return false
 }
 
-func (s *Server) addLibrary(name, dir string) (store.Library, error) {
+func (s *Server) addLibrary(name, dir string, extensions []string) (store.Library, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "/media" || dir == "/media/" {
 		dir = "."
@@ -69,7 +69,7 @@ func (s *Server) addLibrary(name, dir string) (store.Library, error) {
 			return store.Library{}, fmt.Errorf("%w: %s is not an accessible media directory", store.ErrInvalid, dir)
 		}
 	}
-	return s.db.AddLibrary(name, dir)
+	return s.db.AddLibrary(name, dir, extensions)
 }
 
 func (s *Server) startScan(id int64, confirmEmpty bool) error {
@@ -136,6 +136,10 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 	if info, err := s.media.Lstat(scan.Path); err != nil || !info.IsDir() {
 		return errors.New("library directory unavailable")
 	}
+	allowed := make(map[string]struct{}, len(scan.Extensions))
+	for _, ext := range scan.Extensions {
+		allowed[ext] = struct{}{}
+	}
 	count := 0
 	return fs.WalkDir(s.media.FS(), scan.Path, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -164,6 +168,10 @@ func (s *Server) walk(ctx context.Context, scan store.Scan) error {
 			return nil
 		}
 		if !info.Mode().IsRegular() {
+			return nil
+		}
+		ext := strings.ToLower(strings.TrimPrefix(path.Ext(d.Name()), "."))
+		if _, ok := allowed[ext]; !ok {
 			return nil
 		}
 		f := fileRecord(name, info)

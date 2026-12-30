@@ -54,4 +54,10 @@ type Report struct {
 	Telemetry       []engine.Finding `json:"telemetry,omitempty"`
 	PeakMemoryBytes *int64           `json:"peakMemoryBytes,omitempty"`
 	FailureKind     string           `json:"failureKind,omitempty"`
+	Usage           *Usage           `json:"usage,omitempty"`
+}
+
+type Usage struct {
+	CPUPercent  float64 `json:"cpuPercent"`
+	MemoryBytes int64   `json:"memoryBytes"`
 }

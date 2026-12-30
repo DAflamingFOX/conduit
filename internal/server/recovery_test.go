@@ -77,10 +77,10 @@ func TestPrivateRootsCannotEnterAutomaticWorkflows(t *testing.T) {
 	checked(t, err)
 	defer app.Close()
 	checked(t, os.WriteFile(filepath.Join(cfg.StagingDir, "results", "previous.txt"), []byte("result"), 0600))
-	if _, err := app.addLibrary("Staged", "outputs/results"); !errors.Is(err, store.ErrInvalid) {
+	if _, err := app.addLibrary("Staged", "outputs/results", nil); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("allowed direct staging index: %v", err)
 	}
-	l, err := app.addLibrary("Archive", ".")
+	l, err := app.addLibrary("Archive", ".", append(store.DefaultExtensions(), "txt"))
 	checked(t, err)
 	_, err = app.db.SaveWorkflow(engine.Workflow{Name: "Mirror", Automatic: true, Steps: []engine.Step{{ID: "copy", Input: "source", Processor: "file.copy", Publish: true}}})
 	checked(t, err)

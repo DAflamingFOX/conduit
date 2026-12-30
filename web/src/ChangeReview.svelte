@@ -77,7 +77,7 @@
         throw reason
       }
       started(id)
-    }, operation === 'install' ? 'Replacement submitted. Check the outcome in History.' : 'Batch submitted. Check each file for the outcome.', text => {
+    }, operation === 'install' ? 'Replacement submitted. Check the outcome in Changes & backups.' : 'Batch submitted. Check each file for the outcome.', text => {
       if (!unknown) error = text
     })
   }
@@ -115,7 +115,7 @@
     {/if}
     {#if busy}<p role="status" class="notice">Verifying files and safety checks…</p>{/if}
     {#if unknown}
-      <p role="alert" class="error">Outcome unknown. Check <a class="link" href="#history/changes">Changes &amp; backups</a> before trying again.</p>
+      <p role="alert" class="error">Outcome unknown. Check <a class="link" href="#changes">Changes &amp; backups</a> before trying again.</p>
     {:else if error}
       <p role="alert" class="error">{error}</p>
     {/if}

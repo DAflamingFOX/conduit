@@ -96,7 +96,7 @@
           </div>
           <div>
             {#if job}
-              <a class="link mb-2 justify-start text-left break-path" href="#queue">#{job.id} · {job.path}<ArrowRight size={14} /></a>
+              <a class="link mb-2 justify-start text-left break-path" href="#overview/current">#{job.id} · {job.path}<ArrowRight size={14} /></a>
               <Progress {job} />
             {:else}
               <h3>No active job</h3>

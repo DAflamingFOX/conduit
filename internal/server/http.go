@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"conduit/internal/engine"
 	"conduit/internal/protocol"
@@ -114,6 +115,9 @@ func (s *Server) routes() http.Handler {
 	s.analysisRoutes(mux)
 	s.safetyRoutes(mux)
 	mux.HandleFunc("GET /api/jobs/{id}/report", s.admin(s.jobReport))
+	mux.HandleFunc("GET /api/workers/usage", s.admin(func(*http.Request) (any, error) {
+		return s.usage.snapshot(time.Now()), nil
+	}))
 	mux.HandleFunc("POST /api/workers/{id}/credential", s.admin(s.credential))
 	mux.HandleFunc("GET /api/events", s.stream)
 	mux.HandleFunc("GET /api/state", s.admin(func(_ *http.Request) (any, error) {
@@ -173,11 +177,25 @@ func (s *Server) routes() http.Handler {
 		return s.db.FilteredHistory(q, limit, offset, filter)
 	}))
 	mux.HandleFunc("POST /api/libraries", s.admin(func(r *http.Request) (any, error) {
-		var v struct{ Name, Path string }
+		var v struct {
+			Name, Path string
+			Extensions []string
+		}
 		if err := decode(r, &v); err != nil {
 			return nil, err
 		}
-		return s.addLibrary(v.Name, v.Path)
+		return s.addLibrary(v.Name, v.Path, v.Extensions)
+	}))
+	mux.HandleFunc("PUT /api/libraries/{id}", s.admin(func(r *http.Request) (any, error) {
+		id, err := resourceID(r)
+		if err != nil {
+			return nil, err
+		}
+		var v struct{ Extensions []string }
+		if err := decode(r, &v); err != nil {
+			return nil, err
+		}
+		return s.db.SetLibraryExtensions(id, v.Extensions)
 	}))
 	mux.HandleFunc("POST /api/libraries/{id}/scan", s.admin(func(r *http.Request) (any, error) {
 		id, err := resourceID(r)
@@ -288,13 +306,17 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, action string
 		report.Generation = gen
 		if protocol.ValidateReport(report) != nil ||
 			(action == "heartbeat" && (report.Telemetry != nil || report.PeakMemoryBytes != nil || report.FailureKind != "")) ||
-			(action == "complete" && report.FailureKind != "") {
+			(action == "complete" && report.FailureKind != "") ||
+			(action != "heartbeat" && report.Usage != nil) {
 			err = store.ErrInvalid
 			break
 		}
 		switch action {
 		case "heartbeat":
 			err = s.db.Heartbeat(report)
+			if err == nil && report.Usage != nil {
+				s.usage.record(report.WorkerID, *report.Usage, time.Now())
+			}
 			notify = report.Token != ""
 		case "fail":
 			if strings.Contains(report.Error, "/") || (report.Token != "" && strings.Contains(report.Error, report.Token)) {

@@ -111,7 +111,7 @@ func TestMountEmptyScanOnlyAfterDisappearance(t *testing.T) {
 	if _, err := s.ScanWouldEmpty(scan); !errors.Is(err, ErrConflict) {
 		t.Fatal("accepted stale scan")
 	}
-	library := must(s.AddLibrary("Empty", "empty"))
+	library := must(s.AddLibrary("Empty", "empty", nil))
 	if must(s.ScanWouldEmpty(must(s.BeginScan(library.ID)))) {
 		t.Fatal("first scan of empty library blocked")
 	}

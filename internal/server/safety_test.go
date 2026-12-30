@@ -57,7 +57,7 @@ func TestMountLostBeforeScan(t *testing.T) {
 	app, err := New(t.Context(), cfg)
 	checked(t, err)
 	defer app.Close()
-	library, err := app.addLibrary("Library", ".")
+	library, err := app.addLibrary("Library", ".", nil)
 	checked(t, err)
 	checked(t, os.Remove(filepath.Join(cfg.MediaDir, cfg.MediaCheckPath)))
 	if err := app.startScan(library.ID, false); err == nil {
