@@ -31,7 +31,7 @@ func TestAnalysisCapacity(t *testing.T) {
 
 func TestAnalysisScanAndVersionFences(t *testing.T) {
 	s, f, w := fixture(t)
-	other := must(s.AddLibrary("Other", "other"))
+	other := must(s.AddLibrary("Other", "other", nil))
 	start := func() (int64, error) { return s.BeginAnalysis(other.ID, w.ID, w.Version) }
 	blocked := func() {
 		t.Helper()

@@ -9,17 +9,25 @@ import (
 
 // Resolve the worker's own cgroup, including in a private cgroup namespace.
 // Never fall back to a parent group's (possibly host-wide) accounting.
-func memoryPath() string {
+func cgroupDir() string {
 	data, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return ""
 	}
 	for entry := range strings.Lines(string(data)) {
 		if group, ok := strings.CutPrefix(strings.TrimSuffix(entry, "\n"), "0::/"); ok && (group == "" || filepath.IsLocal(group)) {
-			return filepath.Join("/sys/fs/cgroup", group, "memory.current")
+			return filepath.Join("/sys/fs/cgroup", group)
 		}
 	}
 	return ""
+}
+
+func memoryPath() string {
+	dir := cgroupDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "memory.current")
 }
 
 func oomKills(memory string) (uint64, bool) {

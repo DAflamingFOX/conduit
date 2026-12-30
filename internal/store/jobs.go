@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func (s *Store) Cancel(id int64) error {
@@ -67,10 +68,17 @@ func (s *Store) History(q string, limit, offset int) (Page[Job], error) {
 
 func (s *Store) FilteredHistory(q string, limit, offset int, filter ChangeFilter) (Page[Job], error) {
 	var v Page[Job]
-	const where = ` WHERE j.finished>0 AND instr(lower(f.path),lower(?))>0
+	where := ` WHERE j.finished>0 AND instr(lower(f.path),lower(?))>0
 		AND (?=0 OR j.workflow_id=?) AND (?=0 OR j.version=?)
 		AND (?=0 OR EXISTS(SELECT 1 FROM analysis_items i WHERE i.analysis_id=? AND i.file_id=j.file_id AND i.job_id=j.id))`
 	args := []any{q, filter.WorkflowID, filter.WorkflowID, filter.Version, filter.Version, filter.AnalysisID, filter.AnalysisID}
+	if len(filter.Statuses) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(filter.Statuses)), ",")
+		where += ` AND j.status IN (` + placeholders + `)`
+		for _, status := range filter.Statuses {
+			args = append(args, status)
+		}
+	}
 	if err := s.db.QueryRow(`SELECT count(*) FROM jobs j JOIN files f ON f.id=j.file_id`+where, args...).Scan(&v.Total); err != nil {
 		return v, err
 	}

@@ -48,6 +48,7 @@ type Server struct {
 	purgeMu         sync.Mutex
 	finalizing      sync.Map
 	analysisCancels sync.Map
+	usage           usageTracker
 	handler         http.Handler
 }
 

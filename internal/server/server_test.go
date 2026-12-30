@@ -170,7 +170,7 @@ func (s *site) scan() store.State {
 
 func (s *site) library(w engine.Workflow) store.File {
 	s.Helper()
-	s.request("POST", "/api/libraries", map[string]string{"name": "Input", "path": "."}, nil, 200)
+	s.request("POST", "/api/libraries", map[string]any{"name": "Input", "path": ".", "extensions": append(store.DefaultExtensions(), "txt", "dat")}, nil, 200)
 	s.request("POST", "/api/workflows", w, nil, 200)
 	v := s.scan()
 	if v.Stats.Files != 1 || v.Libraries[0].Error != "" {
@@ -182,6 +182,41 @@ func (s *site) library(w engine.Workflow) store.File {
 		s.Fatalf("file search failed: %+v", files)
 	}
 	return files.Items[0]
+}
+
+func TestLibraryFileExtensions(t *testing.T) {
+	s := newSite(t, false)
+	for _, name := range []string{"movie.mkv", "movie.srt", "readme.txt"} {
+		checked(t, os.WriteFile(filepath.Join(s.cfg.MediaDir, name), []byte("asset"), 0600))
+	}
+	var created store.Library
+	s.request("POST", "/api/libraries", map[string]any{"name": "Media", "path": "."}, &created, 200)
+	if len(created.Extensions) == 0 || created.Extensions[0] != "mkv" {
+		t.Fatalf("create did not default extensions: %+v", created)
+	}
+	state := s.scan()
+	if state.Stats.Files != 1 {
+		t.Fatalf("default scan indexed sidecars: %+v", state)
+	}
+	var files store.Page[store.File]
+	s.request("GET", "/api/files?libraryId=1", nil, &files, 200)
+	if len(files.Items) != 1 || files.Items[0].Path != "movie.mkv" {
+		t.Fatalf("default files: %+v", files)
+	}
+
+	var updated store.Library
+	s.request("PUT", "/api/libraries/1", map[string]any{"extensions": []string{"mkv", ".SRT"}}, &updated, 200)
+	if len(updated.Extensions) != 2 || updated.Extensions[1] != "srt" {
+		t.Fatalf("update response: %+v", updated)
+	}
+	state = s.scan()
+	if state.Stats.Files != 2 {
+		t.Fatalf("updated scan missed subtitle: %+v", state)
+	}
+	for _, bad := range [][]string{{}, {"mkv", "../bad"}, {"mkv", ""}} {
+		s.request("PUT", "/api/libraries/1", map[string]any{"extensions": bad}, nil, 400)
+	}
+	s.request("POST", "/api/libraries", map[string]any{"name": "Bad", "path": ".", "extensions": []string{"mkv", "a.b"}}, nil, 400)
 }
 
 func (s *site) startWorker() {

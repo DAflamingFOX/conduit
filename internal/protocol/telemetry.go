@@ -53,6 +53,10 @@ func ValidateReport(r Report) error {
 		r.PeakMemoryBytes != nil && *r.PeakMemoryBytes <= 0 {
 		return errors.New("invalid worker measurements")
 	}
+	if r.Usage != nil && (math.IsNaN(r.Usage.CPUPercent) || math.IsInf(r.Usage.CPUPercent, 0) ||
+		r.Usage.CPUPercent < 0 || r.Usage.CPUPercent > 100 || r.Usage.MemoryBytes <= 0) {
+		return errors.New("invalid worker usage")
+	}
 	switch r.FailureKind {
 	case "":
 	case "processor", "storage", "sourceChanged", "oom":

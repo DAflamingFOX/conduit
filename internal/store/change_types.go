@@ -51,6 +51,7 @@ type ChangeFilter struct {
 	WorkflowID, AnalysisID int64
 	Version                int
 	State                  string
+	Statuses               []string
 }
 type ChangeSource struct {
 	Execution

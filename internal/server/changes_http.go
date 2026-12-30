@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 
 	"conduit/internal/store"
@@ -11,6 +12,16 @@ func changeFilter(r *http.Request) (store.ChangeFilter, error) {
 	query := r.URL.Query()
 	var f store.ChangeFilter
 	f.State = query.Get("state")
+	for _, status := range query["status"] {
+		switch status {
+		case "succeeded", "failed", "cancelled":
+			if !slices.Contains(f.Statuses, status) {
+				f.Statuses = append(f.Statuses, status)
+			}
+		default:
+			return f, store.ErrInvalid
+		}
+	}
 	var version int64
 	for name, dest := range map[string]*int64{"workflowId": &f.WorkflowID, "version": &version, "analysisId": &f.AnalysisID} {
 		if raw := query.Get(name); raw != "" {

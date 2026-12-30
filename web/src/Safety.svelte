@@ -6,12 +6,11 @@
   import Header from './Header.svelte'
   import PageBar from './PageBar.svelte'
 
-  let { data, page, history }: { data: Snapshot; page: string; history: boolean } = $props()
+  let { data, history }: { data: Snapshot; history: boolean } = $props()
   const revision = $derived(data.safetyRevision)
   const events = new Page<SafetyEvent>(() => history ? '/safety/events' : '', () => String(revision))
   const drain = (event: SafetyEvent) => event.scope === 'server' && event.subject === 'drain'
   const paused = $derived(data.holds.some(drain))
-  const detailed = $derived(history || ['workers', 'overview', 'queue'].includes(page))
   let status = $state.raw<SafetyStatus>()
   let error = $state('')
 
@@ -54,6 +53,7 @@
 
 {#if history}
   <Header title="Safety events" subtitle="Check storage and resolve the cause before clearing a hold.">
+    <a href="#changes" class="btn">Changes &amp; backups</a>
     <a href="#settings" class="btn">Safety settings</a>
   </Header>
   <section class="panel mb-5">
@@ -82,32 +82,6 @@
     </div>
     {#if !history}<a class="link" href="#settings/safety">Review safety events</a>{/if}
   </div>
-{/if}
-
-{#if detailed}
-  <section class="panel mb-5 px-4 py-3 text-[13px]">
-    <div class="row flex-wrap justify-between">
-      <h2>Storage &amp; safety</h2>
-      {#if !history}<a class="link" href="#settings/safety">Drain &amp; events</a>{/if}
-    </div>
-    {#if status}
-      <p class="mt-2 break-path">Media: {space(status.media)} · Staging: {space(status.stage)}</p>
-      <p class="hint">{status.markers ? 'Mount markers configured' : 'Local mode · staging only'} · Minimum free: {data.safety.freePercent}% · Cache floor: {data.safety.cacheFloorGB} GB</p>
-    {:else if !error}<p class="hint">Checking storage…</p>{/if}
-    {#each data.workers.filter(worker => worker.registered) as worker (worker.id)}
-      <div class="mt-2 border-t border-line pt-2 break-path">
-        <strong>{worker.name}</strong> · {worker.online ? 'Online' : 'Offline'}
-        {#if !worker.capabilities.includes('conduit.safety.v1')}
-          <span class="text-amber-800"> · Upgrade required for safety checks</span>
-        {:else if worker.measured}
-          {const reading = $derived(worker.admission)}
-          <span class="hint"> · Last measured {date(worker.measured)}</span>
-          <p>Media: {reading.mediaHealthy ? 'Healthy' : 'Unavailable'} · Cache: {space(reading.cache)} · Incoming: {space(reading.incoming)}</p>
-        {:else} · No storage measurement{/if}
-        {#if worker.blocked}<p class="text-amber-800">{worker.blocked}</p>{/if}
-      </div>
-    {/each}
-  </section>
 {/if}
 
 {#if history}

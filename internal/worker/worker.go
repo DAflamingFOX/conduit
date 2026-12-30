@@ -64,6 +64,7 @@ type worker struct {
 	incoming     *os.Root
 	cache        *os.File
 	volumes      volumes
+	usage        *usageSampler
 }
 
 // Run registers, polls and processes at most one lease at a time. Cancelling ctx
@@ -119,6 +120,7 @@ func Run(ctx context.Context, c Config) error {
 		config: c, registry: processors.New(), media: media, incoming: incoming, cache: cache, volumes: v,
 		registration: protocol.Registration{ID: c.ID, Name: c.Name, Capabilities: append(capabilities, protocol.SafetyCapability), Hardware: hardware},
 		client:       http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		usage:        newUsageSampler(),
 	}
 	return w.serve(ctx)
 }
@@ -167,7 +169,8 @@ func (w *worker) poll(ctx context.Context, session *protocol.Session) error {
 		return err
 	}
 	if lease == nil {
-		if err := w.post(ctx, "heartbeat", protocol.Report{Session: *session}, nil); err != nil {
+		report := protocol.Report{Session: *session, Usage: w.usage.sample(time.Now())}
+		if err := w.post(ctx, "heartbeat", report, nil); err != nil {
 			return err
 		}
 		wait(ctx, time.Second)

@@ -5,11 +5,49 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
+var defaultExtensions = []string{
+	"mkv", "mk3d", "mka", "webm", "mp4", "mov", "m4v", "m4a", "3gp", "3g2",
+	"mpeg", "mpg", "vob", "m2ts", "mts", "ts", "avi", "asf", "wmv", "flv",
+	"ogg", "ogv", "mxf", "h264", "h265", "hevc", "av1", "ivf", "mp3", "aac",
+	"flac", "wav", "aiff", "ac3", "eac3", "opus",
+}
+
+var extensionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+_-]{0,15}$`)
+
+// DefaultExtensions returns the probe-supported media extensions in display order.
+func DefaultExtensions() []string { return slices.Clone(defaultExtensions) }
+
+// NormalizeExtensions validates, lowercases and deduplicates a library allowlist.
+func NormalizeExtensions(extensions []string) ([]string, error) {
+	if len(extensions) == 0 {
+		return nil, fmt.Errorf("%w: provide at least one file extension", ErrInvalid)
+	}
+	if len(extensions) > 64 {
+		return nil, fmt.Errorf("%w: at most 64 file extensions", ErrInvalid)
+	}
+	out := make([]string, 0, len(extensions))
+	seen := make(map[string]struct{}, len(extensions))
+	for _, ext := range extensions {
+		token := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+		if !extensionPattern.MatchString(token) {
+			return nil, fmt.Errorf("%w: invalid file extension %q", ErrInvalid, ext)
+		}
+		if _, ok := seen[token]; ok {
+			continue
+		}
+		seen[token] = struct{}{}
+		out = append(out, token)
+	}
+	return out, nil
+}
+
 func (s *Store) Libraries() ([]Library, error) {
-	rows, err := s.db.Query(`SELECT id,name,path,last_scan,scanning,error,
+	rows, err := s.db.Query(`SELECT id,name,path,last_scan,scanning,error,extensions,
 		(SELECT count(*) FROM files f WHERE f.library_id=l.id AND f.present=1)
 		FROM libraries l WHERE archived=0 ORDER BY id`)
 	if err != nil {
@@ -19,7 +57,11 @@ func (s *Store) Libraries() ([]Library, error) {
 	out := []Library{}
 	for rows.Next() {
 		var v Library
-		if err := rows.Scan(&v.ID, &v.Name, &v.Path, &v.LastScan, &v.Scanning, &v.Error, &v.FileCount); err != nil {
+		var raw string
+		if err := rows.Scan(&v.ID, &v.Name, &v.Path, &v.LastScan, &v.Scanning, &v.Error, &raw, &v.FileCount); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &v.Extensions); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -27,10 +69,19 @@ func (s *Store) Libraries() ([]Library, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) AddLibrary(name, path string) (Library, error) {
+func (s *Store) AddLibrary(name, path string, extensions []string) (Library, error) {
 	l := Library{Name: strings.TrimSpace(name), Path: path}
 	if l.Name == "" || len(l.Name) > 100 {
 		return l, fmt.Errorf("%w: provide a library name (1–100 bytes)", ErrInvalid)
+	}
+	if extensions == nil {
+		l.Extensions = DefaultExtensions()
+	} else {
+		list, err := NormalizeExtensions(extensions)
+		if err != nil {
+			return l, err
+		}
+		l.Extensions = list
 	}
 	err := s.write(func(tx *sql.Tx) error {
 		var overlap bool
@@ -41,9 +92,43 @@ func (s *Store) AddLibrary(name, path string) (Library, error) {
 		if overlap {
 			return fmt.Errorf("%w: directory overlaps an existing library", ErrConflict)
 		}
-		return tx.QueryRow(`INSERT INTO libraries(name,path) VALUES(?,?) RETURNING id`, l.Name, path).Scan(&l.ID)
+		return tx.QueryRow(`INSERT INTO libraries(name,path,extensions) VALUES(?,?,?) RETURNING id`,
+			l.Name, path, encode(l.Extensions)).Scan(&l.ID)
 	})
 	return l, err
+}
+
+func (s *Store) SetLibraryExtensions(id int64, extensions []string) (Library, error) {
+	list, err := NormalizeExtensions(extensions)
+	if err != nil {
+		return Library{}, err
+	}
+	raw := encode(list)
+	var v Library
+	err = s.write(func(tx *sql.Tx) error {
+		var archived, scanning bool
+		err := tx.QueryRow(`SELECT archived,scanning FROM libraries WHERE id=?`, id).Scan(&archived, &scanning)
+		if errors.Is(err, sql.ErrNoRows) || archived {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if scanning {
+			return fmt.Errorf("%w: wait for the scan to finish before editing file types", ErrConflict)
+		}
+		if _, err := tx.Exec(`UPDATE libraries SET extensions=? WHERE id=?`, raw, id); err != nil {
+			return err
+		}
+		var stored string
+		if err := tx.QueryRow(`SELECT id,name,path,last_scan,scanning,error,extensions,
+			(SELECT count(*) FROM files f WHERE f.library_id=l.id AND f.present=1)
+			FROM libraries l WHERE id=?`, id).Scan(&v.ID, &v.Name, &v.Path, &v.LastScan, &v.Scanning, &v.Error, &stored, &v.FileCount); err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(stored), &v.Extensions)
+	})
+	return v, err
 }
 
 func (s *Store) ArchiveLibrary(id int64) error {
@@ -62,18 +147,23 @@ type Scan struct {
 	LibraryID  int64
 	Path       string
 	Generation int64
+	Extensions []string
 }
 
 func (s *Store) BeginScan(id int64) (Scan, error) {
 	v := Scan{LibraryID: id}
+	var raw string
 	err := s.db.QueryRow(`UPDATE libraries SET scanning=1,error='',generation=generation+1
 		WHERE id=? AND NOT archived AND NOT scanning
 		AND NOT EXISTS(SELECT 1 FROM pending_changes p JOIN files f ON f.id=p.file_id WHERE f.library_id=libraries.id)
-		RETURNING path,generation`, id).Scan(&v.Path, &v.Generation)
+		RETURNING path,generation,extensions`, id).Scan(&v.Path, &v.Generation, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, fmt.Errorf("%w: library missing, scanning or awaiting change recovery", ErrConflict)
 	}
-	return v, err
+	if err != nil {
+		return v, err
+	}
+	return v, json.Unmarshal([]byte(raw), &v.Extensions)
 }
 
 // Cached lets scans avoid re-probing unchanged files. The generation is advanced by Index.

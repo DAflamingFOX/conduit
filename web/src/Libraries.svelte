@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { SvelteMap, SvelteSet } from 'svelte/reactivity'
   import {
     ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus, ListPlus,
-    Plus, RefreshCw, SearchX, Trash2, X,
+    Pencil, Plus, RefreshCw, SearchX, Trash2, X,
   } from '@lucide/svelte'
   import { action, api, app, message, notify } from './api.svelte'
   import { bytes, count, date, mediaPath } from './format'
@@ -18,7 +19,14 @@
   let { data, adding }: { data: Snapshot; adding: boolean } = $props()
   let name = $state('')
   let path = $state('')
+  let extensions = $state('')
   let addError = $state('')
+  let editing = $state<Library>()
+  let editExtensions = $state('')
+  let editError = $state('')
+  let wasAdding = false
+  const parsedExtensions = $derived(parseExtensions(extensions))
+  const parsedEdit = $derived(parseExtensions(editExtensions))
   let libraryId = $state(0)
   let workflowId = $state(0)
   let queued = $state(0)
@@ -36,6 +44,20 @@
     Array.from(selected.values()).every(file => file.libraryId === workflow.libraryId)))
   const busy = $derived(app.pending.has('queue-files'))
   const saving = $derived(app.pending.has('add-library'))
+  const savingTypes = $derived(app.pending.has('library-types'))
+
+  function parseExtensions(value: string) {
+    return value.split(/[\s,]+/).map(token => token.trim()).filter(Boolean)
+      .map(token => token.startsWith('.') ? token.slice(1) : token).filter(Boolean)
+  }
+
+  $effect(() => {
+    if (adding && !wasAdding) {
+      name = path = addError = ''
+      extensions = untrack(() => data.defaultExtensions.join(', '))
+    }
+    wasAdding = adding
+  })
 
   function browse(id: number) {
     libraryId = id
@@ -47,17 +69,47 @@
 
   function closeAdd() {
     location.hash = 'libraries'
-    name = path = addError = ''
+    name = path = extensions = addError = ''
   }
 
   async function add(event: SubmitEvent) {
     event.preventDefault()
+    if (!parsedExtensions.length) {
+      addError = 'Enter at least one file extension.'
+      return
+    }
     addError = ''
     await action('add-library', async () => {
-      const library = await api<Library>('/libraries', { name: name.trim(), path: path.trim() })
+      const library = await api<Library>('/libraries', { name: name.trim(), path: path.trim(), extensions: parsedExtensions })
       browse(library.id)
       closeAdd()
     }, 'Library added.', text => addError = text)
+  }
+
+  function edit(library: Library) {
+    editing = library
+    editExtensions = library.extensions.join(', ')
+    editError = ''
+  }
+
+  function closeEdit() {
+    editing = undefined
+    editError = ''
+  }
+
+  async function saveExtensions(event: SubmitEvent) {
+    event.preventDefault()
+    const library = editing
+    if (!library) return
+    if (!parsedEdit.length) {
+      editError = 'Enter at least one file extension.'
+      return
+    }
+    editError = ''
+    await action('library-types', async () => {
+      await api<Library>(`/libraries/${library.id}`, { extensions: parsedEdit }, 'PUT')
+      closeEdit()
+    }, 'File types saved. Scan the library to apply.', text => editError = text)
   }
 
   function scan(id: number) {
@@ -115,7 +167,14 @@
             <div class="flex flex-wrap items-center gap-3">
               <button class="row min-w-0 flex-[1_1_180px] gap-3 text-left hover:text-accent" disabled={busy} onclick={() => browse(library.id)}>
                 <span class="tile">{#if filter?.id === library.id}<FolderOpen size={20} />{:else}<Folder size={20} />{/if}</span>
-                <span class="min-w-0 break-path"><strong>{library.name}</strong><span class="hint block">{mediaPath(library.path)}</span></span>
+                <span class="min-w-0 break-path">
+                  <strong>{library.name}</strong>
+                  <span class="hint block">{mediaPath(library.path)}</span>
+                  <span class="hint block break-path" title={library.extensions.join(', ')}>
+                    File types ({library.extensions.length}): {library.extensions.slice(0, 8).join(', ')}{#if library.extensions.length > 8} +{library.extensions.length - 8} more{/if}
+                  </span>
+                  <span class="hint block">Changes take effect on the next scan.</span>
+                </span>
               </button>
               <div class="min-w-40 flex-1 text-[13px]">
                 {#if scanning}<Badge status="scanning" />{:else}{count(library.fileCount)} {library.fileCount === 1 ? 'file' : 'files'}{/if}
@@ -123,7 +182,7 @@
               </div>
               <div class="actions">
                 <button class="btn small" onclick={() => browse(library.id)} disabled={busy}>Browse</button>
-                <a class="btn small" href="#analysis/library-{library.id}">Analyze</a>
+                <button class="icon-btn" aria-label="Edit file types for {library.name}" title="Edit file types" disabled={scanning || busy} onclick={() => edit(library)}><Pencil /></button>
                 <button class="btn small" disabled={scanning} onclick={() => scan(library.id)}><RefreshCw class={scanning ? 'animate-spin' : ''} />Scan</button>
                 <button class="icon-btn danger" aria-label="Remove {library.name}" title="Remove library" disabled={scanning || busy} onclick={() => remove(library)}><Trash2 /></button>
               </div>
@@ -236,10 +295,29 @@
       <label>Folder path<input required placeholder="films" bind:value={path} spellcheck="false" />
         <span class="hint">Relative to <code>/media</code>. Use <code>.</code> to index the entire mount.</span>
       </label>
+      <label>File extensions<input required placeholder="mkv, mp4, mp3" bind:value={extensions} spellcheck="false" />
+        <span class="hint">Comma or space separated. Changes take effect on the next scan.</span>
+      </label>
       {#if addError}<p role="alert" class="error">{addError}</p>{/if}
       <div class="actions">
         <button class="btn" type="button" disabled={saving} onclick={closeAdd}>Cancel</button>
-        <button class="btn primary" disabled={saving || !name.trim() || !path.trim()}>{saving ? 'Adding…' : 'Add library'}</button>
+        <button class="btn primary" disabled={saving || !name.trim() || !path.trim() || !parsedExtensions.length}>{saving ? 'Adding…' : 'Add library'}</button>
+      </div>
+    </form>
+  </Dialog>
+{/if}
+
+{#if editing}
+  <Dialog title="Edit file types" close={closeEdit} busy={savingTypes}>
+    <form class="stack" onsubmit={saveExtensions}>
+      <p class="break-path">Library: <strong>{editing.name}</strong></p>
+      <label>File extensions<input required placeholder="mkv, mp4, mp3" bind:value={editExtensions} spellcheck="false" />
+        <span class="hint">Comma or space separated. Changes take effect on the next scan.</span>
+      </label>
+      {#if editError}<p role="alert" class="error">{editError}</p>{/if}
+      <div class="actions">
+        <button class="btn" type="button" disabled={savingTypes} onclick={closeEdit}>Cancel</button>
+        <button class="btn primary" disabled={savingTypes || !parsedEdit.length}>{savingTypes ? 'Saving…' : 'Save file types'}</button>
       </div>
     </form>
   </Dialog>

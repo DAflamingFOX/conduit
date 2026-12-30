@@ -6,6 +6,7 @@ export interface Library {
   lastScan: number
   scanning: boolean
   error: string
+  extensions: string[]
 }
 
 export interface IndexedFile {
@@ -294,6 +295,12 @@ export interface Settings {
   replacementEnabled: boolean
 }
 
+export interface UsageSample {
+  time: number
+  cpuPercent: number
+  memoryBytes: number
+}
+
 export interface Snapshot {
   pendingReplacements: number
   changeRevision: number
@@ -302,6 +309,7 @@ export interface Snapshot {
   safetyRevision: number
   safety: SafetySettings
   analysisRevision: number
+  defaultExtensions: string[]
   libraries: Library[]
   workflows: Workflow[]
   workers: Worker[]
@@ -318,86 +326,5 @@ export interface Snapshot {
     cancelled: number
     online: number
     outputBytes: number
-  }
-}
-
-export interface AnalysisSummary {
-  id: number
-  libraryId: number
-  generation: number
-  workflowId: number
-  version: number
-  status: 'running' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
-  created: number
-  finished: number
-  error: string
-  total: number
-  processed: number
-  totals: Record<string, number>
-  bytes: number
-  estimate: { covered: number; elapsedMs?: number; savingsBytes?: number }
-  current: boolean
-}
-
-interface StreamDecision {
-  index: number
-  kind: string
-  codec: string
-  language: string
-  tag: string
-  label: string
-  layout: string
-  channels: number
-  default: boolean
-  forced: boolean
-  original: boolean
-  dub: boolean
-  commentary: boolean
-  action: 'copy' | 'mix' | 'convert' | 'drop'
-  evidence: string
-  reason: string
-  outputCodec: string
-  outputLabel: string
-  outputDefault: boolean
-  uncertain: boolean
-}
-
-interface RenderPreview {
-  videoAction: string
-  profile: string
-  container: string
-  chapters: string
-  streams: StreamDecision[]
-}
-
-export interface AnalysisItem {
-  analysisId: number
-  fileId: number
-  revision: string
-  path: string
-  category: string
-  size: number
-  excluded: boolean
-  reviewed: boolean
-  jobId: number
-  overrides: { keepIndices: number[]; nativeLanguages: string }
-  details: {
-    protected: boolean
-    cacheBudgetBytes?: number
-    stageBudgetBytes?: number
-    needsReview: boolean
-    provisional: boolean
-    duplicate: boolean
-    correctable: boolean
-    reasons: string[]
-    required: string[]
-    workers: string[]
-    operations: {
-      id: string
-      kind: string
-      config: Record<string, string>
-      outputs: string[]
-      preview?: { category: string; reasons: string[]; details?: RenderPreview }
-    }[]
   }
 }

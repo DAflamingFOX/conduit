@@ -6,13 +6,14 @@ import (
 )
 
 type Library struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	FileCount int    `json:"fileCount"`
-	LastScan  int64  `json:"lastScan"`
-	Scanning  bool   `json:"scanning"`
-	Error     string `json:"error"`
+	ID         int64    `json:"id"`
+	Name       string   `json:"name"`
+	Path       string   `json:"path"`
+	FileCount  int      `json:"fileCount"`
+	LastScan   int64    `json:"lastScan"`
+	Scanning   bool     `json:"scanning"`
+	Error      string   `json:"error"`
+	Extensions []string `json:"extensions"`
 }
 
 type File struct {
@@ -102,6 +103,7 @@ type State struct {
 	SafetyRevision      int64             `json:"safetyRevision"`
 	Safety              SafetySettings    `json:"safety"`
 	Holds               []SafetyEvent     `json:"holds"`
+	DefaultExtensions   []string          `json:"defaultExtensions"`
 	Libraries           []Library         `json:"libraries"`
 	Workflows           []engine.Workflow `json:"workflows"`
 	Workers             []Worker          `json:"workers"`
@@ -129,6 +131,7 @@ func (s *Store) SetSettings(settings Settings) error {
 }
 
 func (s *Store) State() (v State, err error) {
+	v.DefaultExtensions = DefaultExtensions()
 	if err = s.db.QueryRow(`SELECT count(*)` + pendingFrom).Scan(&v.PendingReplacements); err != nil {
 		return
 	}

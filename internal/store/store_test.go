@@ -37,7 +37,7 @@ func fixture(t *testing.T) (*Store, File, engine.Workflow) {
 	t.Helper()
 	s := must(Open(filepath.Join(t.TempDir(), "jobs.db"), engine.Registry{"encode": codec{}}))
 	t.Cleanup(func() { s.Close() })
-	l := must(s.AddLibrary("Shows", "shows"))
+	l := must(s.AddLibrary("Shows", "shows", nil))
 	scan := must(s.BeginScan(l.ID))
 	f := File{LibraryID: l.ID, Path: "shows/input.mp4", Size: 32, Revision: "v1", Metadata: engine.Metadata{"file.ext": ".mp4"}}
 	ok(t, s.Index(scan, &f))
