@@ -55,8 +55,26 @@ if [[ -n "$VERSION" ]]; then
   for ref in "${missing[@]}"; do
     docker buildx imagetools create -t "${ref%@*}:$VERSION" "$ref"
   done
+  for role in server worker; do
+    image="docker.io/$DOCKERHUB_NAMESPACE/conduit-$role"
+    docker buildx imagetools create -t "$image:stable" "${pair[$role]}"
+  done
   for ref in "${pair[@]}"; do
     [[ "$(digest "${ref%@*}:$VERSION")" == "${ref#*@}" ]]
+  done
+  for role in server worker; do
+    image="docker.io/$DOCKERHUB_NAMESPACE/conduit-$role"
+    [[ "$(digest "$image:stable")" == "${pair[$role]#*@}" ]]
+  done
+else
+  # Advance latest only after both verified platform pairs are assembled.
+  for role in server worker; do
+    image="docker.io/$DOCKERHUB_NAMESPACE/conduit-$role"
+    docker buildx imagetools create -t "$image:latest" "${pair[$role]}"
+  done
+  for role in server worker; do
+    image="docker.io/$DOCKERHUB_NAMESPACE/conduit-$role"
+    [[ "$(digest "$image:latest")" == "${pair[$role]#*@}" ]]
   done
 fi
 
